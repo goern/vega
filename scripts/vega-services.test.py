@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,15 @@ class ServicesTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             helper.cli(args)
         return out.getvalue()
+
+    def test_private_host_accepts_tailnet_names_and_matches_the_mod(self):
+        for t in ["rhea", "mhild@rhea.tailc66a3b.ts.net", "ganymede", "hild@io-wsl.tailc66a3b.ts.net"]:
+            self.assertTrue(helper.private_host(t), t)
+        for t in ["puck", "mhild@puck.tailc66a3b.ts.net", "rhea.example.com", "evil.rhea.tailc66a3b.ts.net"]:
+            self.assertFalse(helper.private_host(t), t)
+        model = (SOURCE.parent / "model.js").read_text()
+        hosts = re.search(r"PRIVATE_HOSTS = new Set\(\[([^\]]*)\]", model).group(1)
+        self.assertEqual(set(re.findall(r'"([^"]+)"', hosts)), helper.PRIVATE)
 
     def test_registration_lifetime_replacement_and_removal(self):
         rows = dict(listeners=[dict(pid=100, port=5187)])
@@ -101,6 +111,22 @@ class ServicesTest(unittest.TestCase):
         for process in ("node vite", "node /repo/spire/server.js", "python3 /repo/app.py", "node node /repo/codex/server.js", "node node /repo/app.js --title codex"):
             self.assertFalse(helper.agent_runtime(process), process)
 
+    def test_classify_names_what_a_listener_is_for(self):
+        c = helper.classify
+        cdp = c("/Applications/He /Applications/Helium.app/Contents/MacOS/Helium --remote-debugging-port=9224 "
+                "--user-data-dir=/u/vega-chromium-vpn-helium --proxy-server=socks5://127.0.0.1:1080", 9224)
+        self.assertEqual(cdp["kind"], "CDP")
+        self.assertIn("profile vega-chromium-vpn-helium", cdp["detail"]); self.assertIn("proxy socks5://127.0.0.1:1080", cdp["detail"])
+        self.assertNotEqual(c("/x/Helium --remote-debugging-port=9224", 9999).get("kind"), "CDP", "another port of the browser")
+        socks = c("/usr/bin/ssh /usr/bin/ssh -N -D 127.0.0.1:1080 -o BatchMode=yes puck", 1080)
+        self.assertEqual((socks["kind"], socks["scheme"]), ("SOCKS", "socks5")); self.assertIn("via puck", socks["detail"])
+        fwd = c("ssh ssh -N -L 5173:127.0.0.1:5173 ganymede", 5173)
+        self.assertEqual(fwd["kind"], "Forward"); self.assertIn("127.0.0.1:5173 on ganymede", fwd["detail"])
+        dolt = c("/opt/homebrew/bi /opt/homebrew/bin/dolt sql-server --config /s/spellkave/.bare/.beads/dolt-server-config.yaml", 59377)
+        self.assertEqual((dolt["kind"], dolt["scheme"]), ("SQL", "mysql")); self.assertIn("beads spellkave", dolt["detail"])
+        self.assertEqual(c("node node /repo/node_modules/.bin/vite --port 5173", 5173)["detail"], "node vite")
+        self.assertEqual(c("sleep sleep 10", 1), {})
+
     def test_protocol_detection_uses_only_bounded_loopback_head(self):
         listener = dict(host="0.0.0.0", port=5187)
         with patch.object(helper.http.client, "HTTPConnection") as http, patch.object(helper.http.client, "HTTPSConnection") as https:
@@ -127,7 +153,7 @@ class ServicesTest(unittest.TestCase):
             self.fail(args)
         with patch.object(helper, "protocol", return_value="http"), patch.object(helper, "command", linux), patch.object(helper.shutil, "which", return_value="ss"), patch.object(helper.os, "readlink", return_value="/repo"):
             data = helper.scan()
-            self.assertEqual(data["listeners"], [dict(pid=100, name="node", host="127.0.0.1", port=5187, scheme="http", agent=False)])
+            self.assertEqual(data["listeners"], [dict(pid=100, name="node", host="127.0.0.1", port=5187, scheme="http", agent=False, kind="HTTP")])
             self.assertEqual(data["parents"]["100"], 10)
             self.assertEqual(data["cwds"]["100"], "/repo")
         def mac(args):
@@ -136,10 +162,32 @@ class ServicesTest(unittest.TestCase):
             if "cwd" in args:
                 return result("p100\nn/repo\n")
             return result("p100\ncnode\nn[::1]:5187\nn127.0.0.1:5187\n")
-        with patch.object(helper, "protocol", return_value="tcp"), patch.object(helper, "command", mac), patch.object(helper.shutil, "which", side_effect=lambda name: None if name == "ss" else "lsof"), patch.object(helper.os, "readlink", side_effect=OSError):
+        # Other Unix without ss: lsof.
+        with patch.object(helper, "protocol", return_value="tcp"), patch.object(helper, "command", mac), patch.object(helper.shutil, "which", side_effect=lambda name: None if name == "ss" else "lsof"), patch.object(helper.os, "readlink", side_effect=OSError), patch.object(helper.sys, "platform", "freebsd14"):
             data = helper.scan()
             self.assertEqual(len(data["listeners"]), 2)
             self.assertEqual(data["cwds"]["100"], "/repo")
+        # macOS never runs lsof (it blocks on a hung SMB mount): netstat -anv and libproc.
+        netstat = (
+            "Active Internet connections (including servers)\n"
+            "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rxbytes      txbytes  rhiwat  shiwat    process:pid    state  options gencnt flags flags1 usscnt rtncnt fltrs\n"
+            "tcp4       0      0  127.0.0.1.5187         *.*                    LISTEN             0            0  131072  131072  rally-coach-web:100  00100 00000006 0000000000d75d20 00000001 00000800      1      0 000000\n"
+            "tcp6       0      0  ::1.5187               *.*                    LISTEN             0            0  131072  131072  rally-coach-web:100  00100 00000006 0000000000d75d21 00000001 00000800      1      0 000000\n"
+            "tcp46      0      0  *.28198                *.*                    LISTEN             0            0  131072  131072                 :101  00100 00000006 0000000000d75d22 00000001 00000800      1      0 000000\n"
+            "tcp4       0      0  127.0.0.1.5187         127.0.0.1.50000        ESTABLISHED   1    2  131072  131072  rally-coach-web:100  00102 00000006 0 0 0 1 0 000000\n")
+        def darwin(args):
+            if args[0] == "ps":
+                return result("100 10 node node\n101 1 /usr/libexec/sharingd sharingd\n")
+            if args[0] == "netstat":
+                return result(netstat)
+            self.fail(args)
+        with patch.object(helper, "protocol", return_value="tcp"), patch.object(helper, "command", darwin), patch.object(helper.shutil, "which", return_value=None), patch.object(helper.os, "readlink", side_effect=OSError), patch.object(helper.sys, "platform", "darwin"), patch.object(helper, "darwin_cwd", return_value="/repo"):
+            rows = helper.scan()["listeners"]
+            self.assertEqual([(r["pid"], r["name"], r["host"], r["port"]) for r in rows],
+                             [(100, "rally-coach-web", "127.0.0.1", 5187), (100, "rally-coach-web", "::1", 5187), (101, "sharingd", "*", 28198)])
+            self.assertEqual(helper.scan()["cwds"]["100"], "/repo")
+        with patch.object(helper.sys, "platform", "win32"), patch.object(helper, "command", lambda args: self.fail(args)):
+            self.assertEqual(helper.scan()["unsupported"], "windows")
 
     def test_scan_merges_only_matching_pid_and_port(self):
         def processes(args, **kwargs):

@@ -21,5 +21,6 @@ snapshots, project labels, explicitly owned SSH control sockets and no backgroun
 forwarding, detached hc terminals, UI timers, input widgets or animations.
 It deliberately does not copy the upstream process-wide pkill cleanup or
 survive-close tunnel behavior. Manual-refresh loopback HEAD probes identify HTTP
-and HTTPS; web URL clicks can start an owned forward. Focus filtering and
+and HTTPS; web URL clicks can start an owned forward. Ctrl/Cmd-clicked terminal loopback links (link.js, herdr-app link handlers) start
+forwards that outlive the panel until stopped there. Focus filtering and
 open/copy actions are original additions using Herdr's live data and cx APIs.

@@ -259,7 +259,7 @@ pub async fn put(
     Ok(())
 }
 
-fn stream() -> String {
+pub(crate) fn stream() -> String {
     format!("OBJ_{}", cat::BUCKET)
 }
 

@@ -75,6 +75,32 @@ fn outcome(all: &[(Unit, Outcome)], u: Unit) -> &Outcome {
 }
 
 #[test]
+fn hc_config_turns_off_the_key_count_draft_wait_and_keeps_other_keys() {
+    let (_d, ctx) = setup();
+    let path = ctx.env.config.join("herdr-core/config.toml");
+    let none = BTreeSet::new();
+    assert!(matches!(
+        apply(&ctx, Unit::HcConfig, &none),
+        Outcome::Written(_)
+    ));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "draft_wait = 0\n");
+    assert!(matches!(
+        apply(&ctx, Unit::HcConfig, &none),
+        Outcome::Unchanged
+    ));
+    fs::write(&path, "# mine\nnotes_quiet = 5\ndraft_wait = 60\n").unwrap();
+    assert!(matches!(
+        apply(&ctx, Unit::HcConfig, &none),
+        Outcome::Written(_)
+    ));
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# mine\nnotes_quiet = 5\n"), "{text}");
+    assert!(text.contains("draft_wait = 0"), "{text}");
+    fs::write(&path, "draft_wait = [").unwrap();
+    assert!(apply(&ctx, Unit::HcConfig, &none).failed());
+}
+
+#[test]
 fn dcg_units_override_backup_and_preserve_unmanaged_files() {
     let (_d, ctx) = setup();
     let target = ctx.env.config.join("dcg/packs");
@@ -863,7 +889,8 @@ case "$1" in
     echo status >> "$HERDR_APP_HOME/layout-calls"
     if test -f "$HERDR_APP_HOME/layout-error"; then echo '{"layout":"vega","errors":["rejected update"]}'; exit 0; fi
     if test -f "$HERDR_APP_HOME/offline"; then echo '{"error":"not running"}'; exit 1; fi
-    if test -f "$HERDR_APP_HOME/selected"; then echo '{"layout":"vega","errors":[]}'
+    if test -f "$HERDR_APP_HOME/selected" && test -f "$HERDR_APP_HOME/machine-offline"; then echo '{"layout":"vega","errors":["layout io: cannot reach io-wsl: ssh: timeout"]}'
+    elif test -f "$HERDR_APP_HOME/selected"; then echo '{"layout":"vega","errors":[]}'
     else echo '{"layout":"main","errors":[]}'; fi;;
   do)
     echo "$*" >> "$HERDR_APP_HOME/layout-calls"
@@ -1014,6 +1041,12 @@ fn app_layout_selects_once_via_supported_command_and_rejects_false_success() {
         fs::read_to_string(home.join("mods/vega-sidebar/pin.svg")).unwrap(),
         sources::default("herdr-app/mods/vega-sidebar/pin.svg").unwrap()
     );
+    for name in ["vega", "vega-sidebar"] {
+        assert_eq!(
+            fs::read_to_string(home.join("mods").join(name).join("project-window.js")).unwrap(),
+            sources::default("herdr-app/mods/vega-sidebar/project-window.js").unwrap()
+        );
+    }
     for file in [
         "main.js",
         "mod.json",
@@ -1200,6 +1233,32 @@ fn app_first_layout_apply_retries_fresh_mod_discovery() {
     );
     let calls = fs::read_to_string(home.join("layout-calls")).unwrap();
     assert_eq!(calls.matches("do layout.switch --name vega").count(), 2);
+    assert!(home.join("selected").exists());
+}
+
+#[test]
+fn app_layout_accepts_an_offline_machine_error() {
+    let (d, mut ctx) = setup();
+    ctx.herdr_app = fake_app(d.path());
+    let home = herdr_app::home(&ctx.env);
+    fs::create_dir_all(&home).unwrap();
+    let managed = BTreeSet::new();
+    for unit in [
+        Unit::HerdrAppMods,
+        Unit::HerdrAppSidebar,
+        Unit::HerdrAppInbox,
+        Unit::HerdrAppWindowTabs,
+        Unit::HerdrAppTabs,
+        Unit::HerdrAppPane,
+        Unit::HerdrAppServices,
+    ] {
+        assert_eq!(apply(&ctx, unit, &managed).kind(), "written");
+    }
+    fs::write(home.join("machine-offline"), "").unwrap();
+    assert_eq!(
+        apply(&ctx, Unit::HerdrAppLayouts, &managed).kind(),
+        "written"
+    );
     assert!(home.join("selected").exists());
 }
 

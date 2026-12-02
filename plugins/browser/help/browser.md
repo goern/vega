@@ -135,7 +135,9 @@ No macOS keychain writes or browser policies.
 Optional profile must be an absolute dedicated vega-chromium-vpn* directory.
 Stop before changing config. Full-profile SOCKS/remote DNS, no direct fallback;
 no PAC or domain list. Only the user logs in. VPN uses the pinned Chrome for
-Testing from vega browser install unless CDP_CHROMIUM selects another binary.
+Testing from vega browser install unless optional "chromium" (an absolute
+binary path, e.g. /Applications/Helium.app/Contents/MacOS/Helium) or
+CDP_CHROMIUM selects another binary; "chromium" wins.
 VPN status reports browser_version from the running browser.
 Examples: vega browser vpn start; vega browser vpn status --json;
 vega browser ab --profile vpn --session corp-vpn-task tab new https://gitlab.cee.redhat.com

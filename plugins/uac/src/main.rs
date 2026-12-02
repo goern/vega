@@ -691,7 +691,7 @@ fn home(mode: Mode) -> Result<(), Failure> {
             report(project.as_deref());
             return Ok(());
         }
-        println!("help: vega mux spawn <name> --kind claude --tier balanced --headless --worktree <branch> --base <base> --prompt-file <brief>   # start a sentinel; <base>: the branch with the work the task needs");
+        println!("help: vega mux spawn <name> --kind claude --tier balanced --worktree <branch> --base <base> --prompt-file <brief>   # start a sentinel (headless; --headed: interactive); <base>: the branch with the work the task needs");
         return Ok(());
     }
     let statuses: Vec<Value> = rows
@@ -718,7 +718,7 @@ fn home(mode: Mode) -> Result<(), Failure> {
     println!(
         "  vega mux send <pane|name> \"<text>\" [--machine <m>]   # reply arrives as a new prompt"
     );
-    println!("  vega mux spawn <name> --kind claude --tier balanced --headless --worktree <branch> --base <base> --prompt-file <brief>   # <base>: the branch with the work the task needs");
+    println!("  vega mux spawn <name> --kind claude --tier balanced --worktree <branch> --base <base> --prompt-file <brief>   # <base>: the branch with the work the task needs");
     println!("  vega mux close <pane|name> [--machine <m>]           # closes a sentinel's worktree workspace; then wt remove <branch>");
     Ok(())
 }

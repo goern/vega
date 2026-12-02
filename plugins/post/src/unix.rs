@@ -20,6 +20,8 @@ include!("client_common.rs");
 mod agents;
 mod archive;
 mod auth;
+mod badge_relay;
+mod badges;
 mod bdsync;
 mod capacity;
 mod catalog;
@@ -172,11 +174,11 @@ enum Cmd {
     },
     /// Send a command to another machine's vegad and wait for its answer (JSON on stdin)
     #[command(
-        after_help = "Core NATS request/reply on vega.cmd.<to>.<kind>.<this host>; the target's vegad runs the\nhandler for <kind> with the JSON on stdin (max 4 KiB). Kinds served: open, orchestration (authenticated wait updates), notify (origin ask ack/resolve), keychain (validated inbox-only status relay).\nErrors: no_responder (no vegad there), timeout, denied (kind or payload refused, or no broker\nright), broker_unreachable, handler_failed.\n\nExamples:\n  echo '{\"kind\":\"open\",\"choice\":\"vscode\",\"path\":\"/Users/me/src/x/README.md\"}' | vega post cmd open --to proteus",
+        after_help = "Core NATS request/reply on vega.cmd.<to>.<kind>.<this host>; the target's vegad runs the\nhandler for <kind> with the JSON on stdin (max 4 KiB). Kinds served: orchestration (authenticated wait updates), notify (origin ask ack/resolve), lanista (relay host pins), keychain and badges (validated inbox-only status relays).\nErrors: no_responder (no vegad there), timeout, denied (kind or payload refused, or no broker\nright), broker_unreachable, handler_failed.\n\nExamples:\n  echo '{\"id\":123,\"ack\":true}' | vega post cmd notify --to proteus",
         name = "cmd"
     )]
     Command {
-        /// Command kind, e.g. open
+        /// Command kind, e.g. notify
         kind: String,
         /// Target host
         #[arg(long)]
@@ -325,6 +327,9 @@ enum Cmd {
         /// Retired hosts: retain admin/viewer reads without a host user or grants; repeat
         #[arg(long)]
         retired_host: Vec<String>,
+        /// Dedicated orrery JetStream backup public key (preparation only)
+        #[arg(long, value_name = "U...")]
+        backup_user: Option<String>,
     },
     /// Create the archive streams for hosts (needs the admin key)
     #[command(
@@ -496,6 +501,7 @@ fn main() -> ExitCode {
             registry_read,
             lanista_writer,
             retired_host,
+            backup_user,
         }) => auth_config(
             &entries,
             file.as_deref(),
@@ -508,6 +514,7 @@ fn main() -> ExitCode {
             &registry_read,
             lanista_writer.as_deref(),
             &retired_host,
+            backup_user.as_deref(),
         ),
         Some(Cmd::Provision {
             hosts,
@@ -798,6 +805,7 @@ fn auth_config(
     registry_read: &[String],
     lanista_writer: Option<&str>,
     retired_host: &[String],
+    backup_user: Option<&str>,
 ) -> Result<(), Failure> {
     let entries = auth::read_entries(entries, file)?;
     auth::validate_retired_hosts(&entries, retired_host)?;
@@ -820,12 +828,12 @@ fn auth_config(
         ));
     }
     for (_, subject) in &grants {
-        if let Some((to, "keychain" | "lanista", _)) = cmd::parse_subject(subject) {
+        if let Some((to, "keychain" | "badges" | "lanista", _)) = cmd::parse_subject(subject) {
             if inbox_only.iter().any(|h| h == to) || !entries.iter().any(|e| e.host == to) {
                 return Err(Failure::new(
                     "usage",
                     "relay command recipient must be a configured private host",
-                    "grant host=vega.cmd.<private-host>.<keychain|lanista>.<host>",
+                    "grant host=vega.cmd.<private-host>.<keychain|badges|lanista>.<host>",
                 ));
             }
         }
@@ -905,6 +913,9 @@ fn auth_config(
             ));
         }
     }
+    if let Some(key) = backup_user {
+        auth::validate_backup_user(key, &entries, admin, viewer)?;
+    }
     print!(
         "{}",
         auth::render(
@@ -918,6 +929,7 @@ fn auth_config(
             &reads,
             lanista_writer,
             retired_host,
+            backup_user,
         )
     );
     Ok(())
@@ -2073,6 +2085,7 @@ async fn serve(
         // REGISTRY_EVERY, and the other hosts' view back for supervision.
         let mut registry = Registry::default();
         let mut status_publisher = keychain::Publisher::default();
+        let mut badge_publisher = badge_relay::Publisher::default();
         let mut meta_next: Option<Instant> = None;
         // Parks whose bead bd could not show (logged once each).
         let mut park_failing: HashSet<String> = HashSet::new();
@@ -2145,6 +2158,8 @@ async fn serve(
             }
             if !once && up && st::is_inbox_only(&host) {
                 let run = status_publisher.run(&client, &host);
+                let _ = while_up(&client, REGISTRY_CALL, run).await;
+                let run = badge_publisher.run(&client, &host);
                 let _ = while_up(&client, REGISTRY_CALL, run).await;
             }
             if !once && up && registry.due() {
@@ -3649,10 +3664,9 @@ struct DecisionCache(
 );
 
 impl DecisionCache {
-    /// The project's open decisions (vega_herdr::badges::decisions),
-    /// from bd in the checkout `vega bd init` provisioned, else in the project
-    /// dir with a provisioned project's bd (vegad's PATH has none). A failed
-    /// run keeps the last list.
+    /// The project's open decisions, from the registered bd for this clone
+    /// or bd on PATH in an unprovisioned checkout with .beads. A failed run
+    /// keeps the last list.
     fn list(
         &mut self,
         key: &str,
@@ -3706,25 +3720,30 @@ impl DecisionCache {
                 return Some(n.clone());
             }
         }
-        let Some(bd) = p.or(projects.first()).map(|p| p.bd.clone()) else {
+        let dir = current.location.checkout;
+        let mut bd = if let Some(p) = p {
+            std::process::Command::new(&p.bd)
+        } else if dir.join(".beads").is_dir() {
+            let mut bd = std::process::Command::new("bd");
+            bd.env_remove("BEADS_DIR");
+            bd
+        } else {
             return last.map(|entry| entry.2);
         };
-        let dir = current.location.checkout;
         let out = vega_herdr::output_within(
-            std::process::Command::new(bd)
-                .args([
-                    "list",
-                    "--label-any",
-                    &format!(
-                        "{},{}",
-                        vega_herdr::badges::TRACKER_LABEL,
-                        vega_herdr::badges::DECISION_LABEL
-                    ),
-                    "--json",
-                    "--limit",
-                    "0",
-                ])
-                .current_dir(dir),
+            bd.args([
+                "list",
+                "--label-any",
+                &format!(
+                    "{},{}",
+                    vega_herdr::badges::TRACKER_LABEL,
+                    vega_herdr::badges::DECISION_LABEL
+                ),
+                "--json",
+                "--limit",
+                "0",
+            ])
+            .current_dir(dir),
             PARK_BD_TIMEOUT,
         );
         let n = match out {
@@ -3739,8 +3758,8 @@ impl DecisionCache {
     }
 }
 
-/// Missing decision data must not overwrite the last saved count. Warm caches
-/// retain their last list; a cold failure refreshes the last saved count.
+/// Save notes and waiting on every refresh. Missing decision data keeps the
+/// last saved count and texts, defaulting to zero on the first write.
 fn save_project_badges(
     key: &str,
     notes: usize,
@@ -3748,15 +3767,15 @@ fn save_project_badges(
     decisions: Option<&[vega_herdr::badges::Decision]>,
     now: i64,
 ) -> vega_herdr::badges::Badges {
-    let previous = vega_herdr::badges::retained(key).map(|entry| entry.0);
     let b = vega_herdr::badges::Badges {
         notes,
         waiting: waiting.len(),
-        decisions: decisions.map_or_else(|| previous.map_or(0, |b| b.decisions), <[_]>::len),
+        decisions: decisions.map_or_else(
+            || vega_herdr::badges::retained(key).map_or(0, |(b, _)| b.decisions),
+            <[_]>::len,
+        ),
     };
-    if decisions.is_some() || previous.is_some() {
-        vega_herdr::badges::save_decisions(key, &b, waiting, decisions, now);
-    }
+    vega_herdr::badges::save_decisions(key, &b, waiting, decisions, now);
     b
 }
 
@@ -4786,6 +4805,15 @@ impl Registry {
                 if let Some(v) = &self.view {
                     observe_remote(sup, v, &mut self.turns);
                 }
+                if let (Some(kv), Some(view), Some(root)) = (&self.kv, &self.view, badges::root()) {
+                    let t = Instant::now();
+                    if let Err(e) =
+                        badges::pull(&root, kv, view, host, vega_ci_watch::unix_now()).await
+                    {
+                        log(&format!("badges: pull failed: {e}"));
+                    }
+                    slow("badge pull", t);
+                }
                 self.pull_janitor(host).await;
             }
             Ok(RegistryUpdate::IdentityBlocked(why)) => {
@@ -4862,6 +4890,20 @@ impl Registry {
         if let Some((k, v)) = janitor::registry_entry(host) {
             desired.insert(k, v);
         }
+        if let Some(root) = badges::root() {
+            match badges::local_entries(&root, host, vega_ci_watch::unix_now()) {
+                Ok(rows) => desired.extend(rows),
+                Err(e) => {
+                    log(&format!("badges: local scan failed: {e}"));
+                    desired.extend(
+                        self.last
+                            .iter()
+                            .filter(|(k, _)| vega_registry::parse_badge_key(k).is_some())
+                            .map(|(k, v)| (k.clone(), v.clone())),
+                    );
+                }
+            }
+        }
         let n = desired.len();
         loop_budget::observe("registry read", read_elapsed, SLOW_STEP);
         if read_elapsed > SLOW_STEP {
@@ -4891,6 +4933,7 @@ impl Registry {
             .filter(|k| {
                 vega_registry::is_note(k)
                     || vega_registry::is_janitor(k)
+                    || vega_registry::parse_badge_key(k).is_some()
                     || view.entries.contains_key(*k)
             })
             .cloned()

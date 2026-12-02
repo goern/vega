@@ -4,8 +4,8 @@
 //! target host serves `vega.cmd.<host>.>`: it takes the sender from the
 //! subject (the broker enforces it per key), allows only the kinds in
 //! HANDLERS, and runs that handler with fixed argv and the JSON on stdin.
-//! Keychain status is the in-process exception: a private receiver validates
-//! the inbox-only sender and reconstructs a header-free registry publish.
+//! In-process status relays validate inbox-only senders and reconstruct
+//! header-free registry publishes on the private receiver.
 //!
 //! The handler owns the meaning and its checks. The relay only routes, limits
 //! and reports.
@@ -72,7 +72,7 @@ pub fn valid_reply(from: &str, reply_to: &str) -> bool {
             })
 }
 
-/// Daemon command dispatch. Keychain is handled in-process so the trusted
+/// Daemon command dispatch. Status relays run in-process so the trusted
 /// receiver reconstructs the registry write, without forwarding headers.
 pub async fn respond(
     client: &async_nats::Client,
@@ -114,6 +114,12 @@ pub async fn dispatch(
     if kind == "keychain" {
         return match crate::keychain::receive(client, to, from, payload).await {
             Ok(()) => reply(true, "ok", "keychain status published"),
+            Err((code, why)) => reply(false, code, &why),
+        };
+    }
+    if kind == "badges" {
+        return match crate::badge_relay::receive(client, to, from, payload).await {
+            Ok(()) => reply(true, "ok", "badge status published"),
             Err((code, why)) => reply(false, code, &why),
         };
     }

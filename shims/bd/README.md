@@ -14,7 +14,9 @@ worktree on every machine, so two agents could both win a claim. A per-worktree 
 - Internal hostname/git metadata probes have a two-second deadline; timed-out process groups are killed
   and direct children reaped. A missing git toplevel leaves just the host actor; a failed hostname probe uses
   `unknown` as the host. Unavailable git metadata suppresses hints and can bypass project sync detection.
-  The user's bd call keeps its own runtime, stdout and exit status once the shim's guards pass.
+  The user's bd call keeps its own runtime and exit status once the shim's guards pass.
+- Human-readable issue commands such as `bd show`, `bd list` and `bd ready` wrap bead IDs
+  in terminal hyperlinks. JSON and redirected output still pass through byte-for-byte.
 - Outside a git checkout the actor is just `<host>`.
 - `bd -C <dir>` derives the actor from the selected worktree. A group member without its own workspace uses the coordination clone registered on this host.
 

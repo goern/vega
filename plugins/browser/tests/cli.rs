@@ -309,6 +309,8 @@ fn vpn_refuses_collisions_bad_config_and_implicit_start() {
         serde_json::json!({"ca_sha256":"gg".repeat(32)}),
         serde_json::json!({"ca_sha256":123}),
         serde_json::json!({"profile":f.home.join(".local/share/vega-chromium")}),
+        serde_json::json!({"chromium":"Applications/Helium"}),
+        serde_json::json!({"chromium":42}),
     ] {
         vpn_config(&f, cfg);
         let o = run(&f, &["vpn", "start"], &[]);
@@ -693,6 +695,23 @@ fn ab_refuses_unnamed_calls_and_browser_pickers() {
     }
     assert!(lines_of(&f, "ab-argv").is_empty());
     assert!(records(&f).as_object().unwrap().is_empty());
+}
+
+#[test]
+fn vpn_config_chromium_wins_over_cdp_chromium() {
+    let f = fix();
+    vpn_config(
+        &f,
+        serde_json::json!({"chromium":"/nonexistent/Helium.app/Contents/MacOS/Helium"}),
+    );
+    let o = run(&f, &["vpn", "start"], &[]);
+    assert!(!o.status.success());
+    assert!(
+        out(&o).contains("VPN browser is missing at /nonexistent/Helium.app"),
+        "{}",
+        out(&o)
+    );
+    assert!(!f.path("chromium-argv").exists());
 }
 
 #[test]

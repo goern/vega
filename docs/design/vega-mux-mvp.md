@@ -22,8 +22,8 @@ Reply only if it adds something. Do not reply to acknowledgements.
 ```
 
 The first prompt of `vega mux spawn --prompt` ends with `When done, run once: vega post done --to <parent>
---outcome succeeded|failed "<one-line result>"` instead. Headed (the default) asks the user in the pane;
-`--headless` adds the parent reply command for questions, except on an inbox-only target where
+--outcome succeeded|failed "<one-line result>"` instead. Headed (`--headed`) asks the user in the pane;
+headless (the default) adds the parent reply command for questions, except on an inbox-only target where
 mail is a quarantine note unless the receiver has a live operator pair grant for peer inbox mail;
 the footer still asks the user instead. Granted mail never records done or becomes task-channel mail. The parent's
 vegad records the outcome and wakes the parent (2026-10-08, vega-lhc.20, docs/design/vegad.md Supervision). Spawn also records the spawner's pane as the child's parent in

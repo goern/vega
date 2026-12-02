@@ -12,6 +12,8 @@ pub(super) struct Vpn {
     profile: PathBuf,
     state: PathBuf,
     ca_sha256: String,
+    /// Config `chromium`: a VPN-only browser binary (e.g. Helium), before CDP_CHROMIUM.
+    chromium: Option<PathBuf>,
 }
 
 fn fail(message: impl Into<String>) -> Failure {
@@ -51,7 +53,16 @@ impl Vpn {
             .as_object()
             .ok_or_else(|| fail("VPN config must be an object"))?;
         for key in obj.keys() {
-            if !["host", "socks_port", "cdp_port", "profile", "ca_sha256"].contains(&key.as_str()) {
+            if ![
+                "host",
+                "socks_port",
+                "cdp_port",
+                "profile",
+                "ca_sha256",
+                "chromium",
+            ]
+            .contains(&key.as_str())
+            {
                 return Err(fail(format!("unknown VPN config field: {key}")));
             }
         }
@@ -86,7 +97,16 @@ impl Vpn {
             )?),
             state,
             ca_sha256: string("ca_sha256", trust::DEFAULT_SHA256.into())?.to_ascii_lowercase(),
+            chromium: match obj.get("chromium") {
+                None => None,
+                Some(_) => Some(PathBuf::from(string("chromium", String::new())?)),
+            },
         };
+        if v.chromium.as_ref().is_some_and(|c| !c.is_absolute()) {
+            return Err(fail(
+                "chromium must be an absolute path to a Chromium-based browser binary",
+            ));
+        }
         if v.ca_sha256.len() != 64 || !v.ca_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(fail("ca_sha256 must contain exactly 64 hexadecimal digits"));
         }
@@ -137,10 +157,14 @@ impl Vpn {
         Chromium {
             port: self.port,
             profile: self.profile.clone(),
-            chromium: chromium_override().unwrap_or_else(|| {
-                let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
-                vega_browser::chrome::binary(&home)
-            }),
+            chromium: self
+                .chromium
+                .clone()
+                .or_else(chromium_override)
+                .unwrap_or_else(|| {
+                    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+                    vega_browser::chrome::binary(&home)
+                }),
             extra_args: vec![
                 format!("--proxy-server=socks5://127.0.0.1:{}", self.socks),
                 "--proxy-bypass-list=<-loopback>".into(),
@@ -231,7 +255,12 @@ impl Vpn {
     }
 
     fn settings(&self) -> serde_json::Value {
-        serde_json::json!({"host":self.host,"cdp_port":self.port,"socks_port":self.socks,"profile":self.profile,"ca_sha256":self.ca_sha256})
+        let mut v = serde_json::json!({"host":self.host,"cdp_port":self.port,"socks_port":self.socks,"profile":self.profile,"ca_sha256":self.ca_sha256});
+        // Only when set, so an active.json from before the field still matches.
+        if let Some(c) = &self.chromium {
+            v["chromium"] = serde_json::json!(c);
+        }
+        v
     }
 
     fn start(&self) -> Result<(), Failure> {
@@ -267,7 +296,7 @@ impl Vpn {
             return Err(Failure::new(
                 "missing_chromium",
                 format!("VPN browser is missing at {}", browser.chromium.display()),
-                "run vega browser install, or correct CDP_CHROMIUM",
+                "run vega browser install, or correct chromium in browser-vpn.json or CDP_CHROMIUM",
             ));
         }
         self.trust()?;

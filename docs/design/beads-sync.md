@@ -268,8 +268,9 @@ These are documented P2 deviations. With `bd -C <dir>`, the selected directory s
 Internal hostname/git metadata probes have a two-second deadline; timeout kills their process
 group and reaps the direct child. A failed hostname probe uses `unknown`; a missing git toplevel
 leaves just the host actor. Missing git metadata suppresses hints and may prevent project detection
-for the manual-sync guard below. The user's actual bd command is exec'd without a shim timeout,
-preserving its stdin, stdout and exit status once the shim's guards pass.
+for the manual-sync guard below. The user's actual bd command runs without a shim timeout
+and keeps its stdin and exit status. Human-readable issue output on a TTY gets OSC 8
+links around bead IDs. JSON and redirected output pass through byte-for-byte.
 
 Difference: vega's shims are agent-only (P3), so a human's shell no longer derives an actor; bd
 falls back to `git config user.name` there. Agents do the claiming, so that is acceptable; a human

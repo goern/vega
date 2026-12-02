@@ -172,9 +172,15 @@ const MOD_FILES: [&str; 2] = ["main.js", "mod.json"];
 
 fn mod_files(name: &str) -> &[&str] {
     if name == "vega" {
-        &["main.js", "mod.json", "lock.svg"]
+        &["main.js", "mod.json", "lock.svg", "project-window.js"]
     } else if name == "vega-sidebar" {
-        &["main.js", "mod.json", "pin.svg"]
+        &[
+            "main.js",
+            "link.js",
+            "mod.json",
+            "pin.svg",
+            "project-window.js",
+        ]
     } else if name == "vega-window-tabs" {
         &[
             "main.js",
@@ -202,6 +208,7 @@ fn mod_files(name: &str) -> &[&str] {
     } else if name == "vega-services" {
         &[
             "main.js",
+            "link.js",
             "model.js",
             "helper.py",
             "mod.json",
@@ -253,7 +260,13 @@ pub fn plan(ctx: &crate::Ctx, unit: crate::Unit) -> Result<crate::Plan, String> 
         let dir = home(&ctx.env).join("mods").join(mod_name);
         let files = mod_files(mod_name);
         for name in files {
-            let src = sources::get(&ctx.env, &format!("herdr-app/mods/{mod_name}/{name}"))?;
+            // Herdr resolves imports inside each mod directory.
+            let source_mod = if *name == "project-window.js" {
+                "vega-sidebar"
+            } else {
+                mod_name
+            };
+            let src = sources::get(&ctx.env, &format!("herdr-app/mods/{source_mod}/{name}"))?;
             p.files.push(whole(dir.join(name), src.text.clone())?);
             p.sources.push(src);
         }
@@ -414,8 +427,14 @@ pub fn apply(
             let result = app_command(ctx, &["do", "layout.switch", "--name", "vega"])
                 .and_then(|_| app_command(ctx, &["status"]))
                 .and_then(|v| {
-                    if v["layout"] == "vega" && v["errors"].as_array().is_some_and(|a| a.is_empty())
-                    {
+                    // An offline machine ("layout io: cannot reach …") says nothing
+                    // about this layout file; any other error rejects it.
+                    let layout_errors = v["errors"].as_array().map(|a| {
+                        a.iter()
+                            .filter(|e| !e.as_str().is_some_and(|s| s.contains(": cannot reach ")))
+                            .count()
+                    });
+                    if v["layout"] == "vega" && layout_errors == Some(0) {
                         Ok(())
                     } else {
                         Err(format!("vega layout was not accepted: {v}"))

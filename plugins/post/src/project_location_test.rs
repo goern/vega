@@ -112,10 +112,16 @@ fn isolated(name: &str) -> bool {
     }
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
+    let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(root.clone()).chain(std::env::split_paths(&inherited_path)),
+    )
+    .unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &format!("project_location_test::{name}")])
         .env("VEGA_ID_CONSUMER_FIXTURE", name)
         .env("HOME", &root)
+        .env("PATH", path)
         .env("XDG_STATE_HOME", root.join("state"))
         .env("VEGA_POST_HOST", "fixture")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -129,6 +135,96 @@ fn isolated(name: &str) -> bool {
         String::from_utf8_lossy(&out.stderr)
     );
     false
+}
+
+#[test]
+fn unprovisioned_claims_save_badges_with_and_without_beads() {
+    if !isolated("unprovisioned_claims_save_badges_with_and_without_beads") {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    use vega_herdr::badges::{self, Badges, Waiting};
+
+    let root = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let bd = root.join("bd");
+    std::fs::write(
+        &bd,
+        "#!/bin/sh\npwd >> \"$HOME/calls\"\ncat decisions.json\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let unrelated_dir = root.join("unrelated");
+    std::fs::create_dir(&unrelated_dir).unwrap();
+    std::fs::hard_link(&bd, unrelated_dir.join("bd")).unwrap();
+    let unrelated = [vega_bd_sync::Project {
+        key: "github.com/team/unrelated".into(),
+        common: unrelated_dir.join(".git"),
+        dir: unrelated_dir.clone(),
+        database: "DB".into(),
+        remote: "http://remote/DB".into(),
+        bd: unrelated_dir.join("bd"),
+        data: unrelated_dir.join(".beads/dolt"),
+        since: 1,
+        resumed: 0,
+    }];
+    let waiting = [Waiting {
+        pane: "t2".into(),
+        attention: "asking".into(),
+        ..Default::default()
+    }];
+    let mut cache = crate::DecisionCache::default();
+    for (name, has_beads) in [("local-beads", true), ("no-beads", false)] {
+        let checkout = root.join(name);
+        std::fs::create_dir(&checkout).unwrap();
+        git(&checkout, &["init", "-q"]);
+        let project = project::resolve(&checkout, &state::post_host()).unwrap();
+        let key = project.id.as_str();
+        let common = project.location.common_dir;
+        let claim = state::project_file("uac", key).unwrap();
+        std::fs::create_dir_all(claim.parent().unwrap()).unwrap();
+        std::fs::write(&claim, json!({
+            "schema": 2, "project": key, "host": "fixture",
+            "pane": "t1", "common_dir": common, "checkout": checkout,
+        }).to_string()).unwrap();
+        if has_beads {
+            std::fs::create_dir(checkout.join(".beads")).unwrap();
+        }
+        let response = checkout.join("decisions.json");
+        std::fs::write(&response, json!([
+            {"id":"tracker","issue_type":"epic","labels":["uac-tracker"]},
+            {"id":"decision","parent":"tracker","labels":["slayer-decision"],"title":"Choose"}
+        ]).to_string()).unwrap();
+
+        let projects: &[vega_bd_sync::Project] = if has_beads { &[] } else { &unrelated };
+        let open = cache.list(key, projects);
+        assert_eq!(open.as_ref().map(Vec::len), has_beads.then_some(1));
+        crate::save_project_badges(key, 2, &waiting, open.as_deref(), 10);
+        let expected = Badges {
+            notes: 2,
+            waiting: 1,
+            decisions: usize::from(has_beads),
+        };
+        assert_eq!(badges::load(key, 10), Some((expected, waiting.to_vec())));
+
+        if has_beads {
+            // A warm lookup that needs refreshing keeps the last list on bd failure.
+            std::fs::remove_file(response).unwrap();
+            cache.0.get_mut(&(key.to_owned(), common)).unwrap().0 = 1;
+            let retained = cache.list(key, projects);
+            assert_eq!(retained, open);
+            crate::save_project_badges(key, 3, &waiting, retained.as_deref(), 71);
+            assert_eq!(
+                badges::load(key, 71).unwrap().0,
+                Badges { notes: 3, ..expected }
+            );
+        }
+    }
+    let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+    let checkout = root.join("local-beads");
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        vec![checkout.to_str().unwrap(); 2],
+    );
 }
 
 #[test]

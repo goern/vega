@@ -1,5 +1,5 @@
 #![cfg(all(unix, not(feature = "client-only")))]
-//! Retired hosts retain the exact admin/viewer reads captured before retirement.
+//! Permission boundaries for dedicated and retired identities.
 use std::process::{Command, Output};
 
 fn key() -> String {
@@ -29,6 +29,74 @@ fn subjects<'a>(out: &'a str, role: &str) -> Vec<&'a str> {
         .filter(|l| l.starts_with('"'))
         .map(|l| l.trim_end_matches(',').trim_matches('"'))
         .collect()
+}
+
+#[test]
+fn backup_user_has_only_the_reviewed_publish_and_subscribe_subjects() {
+    let host = format!("other-host={}", key());
+    let admin = key();
+    let viewer = key();
+    let backup = key();
+    let mut cmd = config(&host, &admin, &viewer);
+    let baseline = rendered(cmd.output().unwrap());
+    let with_backup = rendered(cmd.args(["--backup-user", &backup]).output().unwrap());
+    let (before, backup_user) = with_backup.split_once("    # backup user:").unwrap();
+    let (backup_user, after) = backup_user.split_once("\n    }\n").unwrap();
+    assert_eq!(format!("{before}{after}"), baseline);
+    assert!(backup_user.contains(&format!("nkey: {backup}")));
+    assert!(backup_user.contains(r#"subscribe: { allow: ["_INBOX_orrery_nats_backup.*"] }"#));
+    assert!(!backup_user.contains("allow_responses"));
+
+    let mut expected = vec!["$JS.API.STREAM.NAMES".to_string()];
+    for stream in [
+        "VEGA_HISTORY",
+        "KV_VEGA_REGISTRY",
+        "OBJ_VEGA_LANISTA",
+        "VEGA_INBOX_proteus",
+        "VEGA_INBOX_ganymede",
+        "VEGA_INBOX_io-win",
+        "VEGA_INBOX_io",
+        "VEGA_INBOX_deimos",
+        "VEGA_INBOX_puck",
+        "VEGA_INBOX_rhea",
+    ] {
+        expected.extend([
+            format!("$JS.API.STREAM.SNAPSHOT.{stream}"),
+            format!("$JS.SNAPSHOT.ACK.{stream}.*.*.*"),
+            format!("$JS.API.STREAM.MSG.GET.{stream}"),
+        ]);
+    }
+    let publish = subjects(&with_backup, "backup user");
+    assert!(publish
+        .iter()
+        .all(|s| !s.starts_with("vega.") && !s.starts_with("$KV.")));
+    assert_eq!(publish, expected);
+}
+
+#[test]
+fn backup_user_rejects_invalid_and_shared_credentials() {
+    let host_key = key();
+    let host = format!("proteus={host_key}");
+    let admin = key();
+    let viewer = key();
+    let seed = nkeys::KeyPair::new_user().seed().unwrap();
+    for invalid in [&host_key, &admin, &viewer, &seed] {
+        let out = config(&host, &admin, &viewer)
+            .args(["--backup-user", invalid])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("--backup-user"));
+        assert!(!stdout.contains("authorization {"));
+        assert!(!stdout.contains(&seed));
+    }
+    let out = config(&format!("orrery_nats_backup={host_key}"), &admin, &viewer)
+        .args(["--backup-user", &key()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("shares its reply prefix"));
 }
 
 #[test]

@@ -43,6 +43,11 @@ function load(name, {allowFocus=false,crlf=false}={}) {
   if (crlf) code=code.replace(/\r?\n/g,'\r\n');
   code=code.replace(/^import .*;\r?\n/gm,'').replace('export default class','globalThis.Mod = class');
   const context=vm.createContext(api);
+  if (name === 'vega' || name === 'vega-sidebar') {
+    const helper = fs.readFileSync(new URL('../config/herdr-app/mods/vega-sidebar/project-window.js', import.meta.url), 'utf8')
+      .replace(/^import .*;\r?\n/gm, '').replaceAll('export function', 'function');
+    vm.runInContext(helper, context);
+  }
   if(['vega-window-tabs','vega-services'].includes(name)) for(const file of name==='vega-services'?['model.js']:['navigation.js','tabs.js','diff.js']) {
     const helper=fs.readFileSync(new URL(`../config/herdr-app/mods/${name}/${file}`,import.meta.url),'utf8')
       .replace(/^import .*;\r?\n/gm,'').replaceAll('export function','function').replaceAll('export const','const');
@@ -208,6 +213,8 @@ test('rally group nests io sentinels under one ganymede UAC with member actions 
   assert(!texts(header).includes('no UAC'));assert(!texts(header).includes('dirty'));
   const block=nodes.find(n=>n.idValue===`project-block-${coord}`);
   assert(elements(block).includes(header),'member header is inside the coordination block');
+  // Under its member header, the group UAC's own sentinel needs no ↑ parent marker.
+  assert(!texts(nodes.find(n=>n.idValue==='ag-io/t2')).some(x=>String(x).startsWith('↑')));
   assert.equal(nodes.filter(n=>n.idValue==='ag-ganymede/t1j').length,1);
   assert(!nodes.some(n=>typeof n.idValue==='string'&&n.idValue.startsWith('group-uac-')));
   const context=nodes.find(n=>n.idValue==='ag-ganymede/t1j');
@@ -380,7 +387,7 @@ test('tabs follow the leading agent live title and preserve custom names and gen
   assert.equal(title(),'tb42','explicit names resembling old automatic IDs stay');
 });
 
-test('tabs recover invalid saved panels and retain the Services choice per space',()=>{
+test('tabs recover invalid saved panels, retain the panel choice per space and toggle the Services column',()=>{
   for(const saved of ['{bad','null','[]','"text"','42','false',null]) {
     const h=load('vega-tabs');
     if(saved!==null) h.storage.set('panels',saved);
@@ -389,16 +396,22 @@ test('tabs recover invalid saved panels and retain the Services choice per space
     h.render();
   }
   const h=load('vega-tabs');
-  h.storage.set('panels','{"s1":"services"}');
+  h.storage.set('panels','{"s1":"changes"}');
   h.api.spaces=()=>[{id:'s1',active:true,tabs:[]}];
-  h.api.layout=()=>({children:[{id:'panel',hidden:true},{id:'panel-body',active:'files'},{id:'services'}]});
-  h.state.set('workspace.panels',[]);
+  const dock={id:'services-dock',hidden:false};
+  h.api.layout=()=>({children:[{id:'panel',hidden:true},{id:'panel-body',active:'files'},dock]});
   h.mod.init();
-  const tree=h.render();
-  assert(h.calls.some(c=>c[0]==='run'&&c[1]==='layout.select'&&c[2].child==='services'));
+  let tree=h.render();
+  assert(h.calls.some(c=>c[0]==='run'&&c[1]==='layout.select'&&c[2].child==='changes'));
   assert(h.calls.some(c=>c[0]==='run'&&c[1]==='layout.show'&&c[2].id==='panel'));
-  assert(elements(tree).some(n=>n.idValue==='panel-services'));
-  assert.equal(JSON.parse(h.storage.get('panels')).s1,'services','pending restore is not overwritten');
+  assert.equal(JSON.parse(h.storage.get('panels')).s1,'changes','pending restore is not overwritten');
+  // The Services column is independent of the per-space panel: its button only hides or shows it.
+  h.calls.length=0;
+  elements(tree).find(n=>n.idValue==='panel-services').handlers.on_click();
+  assert.deepEqual(h.calls.filter(c=>c[0]==='run').map(c=>[c[1],c[2].id]),[['layout.hide','services-dock']]);
+  dock.hidden=true;h.calls.length=0;tree=h.render();
+  elements(tree).find(n=>n.idValue==='panel-services').handlers.on_click();
+  assert.deepEqual(h.calls.filter(c=>c[0]==='run').map(c=>[c[1],c[2].id]),[['layout.show','services-dock']]);
 });
 
 test('tabs wheel notches switch once and smooth swipes accumulate with pacing and resets',()=>{
@@ -492,7 +505,7 @@ test('sidebar copies share history and handle each broadcast key only once',asyn
 
 test('last navigation keys use mod command argument syntax',()=>{
   const keys=JSON.parse(fs.readFileSync(new URL('../config/herdr-app/keys.json',import.meta.url),'utf8')).global;
-  for(const [key,command] of [['ctrl-s l','last-agent'],['cmd-;','last-agent'],['ctrl-s shift-l','last-space'],['ctrl-s ;','last-pane']])
+  for(const [key,command] of [['ctrl-s l','switch-agent'],['cmd-;','last-agent'],['ctrl-s shift-l','last-space'],['ctrl-s ;','last-pane']])
     assert.equal(keys[key],`vega-sidebar.${command}`);
 });
 
@@ -712,8 +725,7 @@ test('each agent icon stops row propagation and routes its own action',()=>{
   assert(h.calls.some(c=>c[0]==='run'&&c[1]==='agent.focus'));
 });
 
-// Exercise the Python transport against a real subprocess fake, including hc's
-// base64 wrapper. The fake never contacts a core or runs a decision command.
+// Exercise local badge files and the action transport against a subprocess fake.
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -730,32 +742,63 @@ if args[:2]==['machine','ls']:
 else:
  name=args[args.index('--on')+1]
  if name=='broken': print('not JSON'); sys.exit(0)
- program=args[args.index('--')+1]
- if program=='python3':
-  row=json.loads(os.environ['TEST_BADGE_ROW'])
-  row['waiting_panes']=[{'pane':'hc:t7','name':'Remote','attention':'asking'},{'pane':'w1:p1'},{'pane':'other/t8'}]
-  body=json.dumps({'rows':[row]})
-  code=0
- else:
-  body='answer received: '+args[-1]
-  code=int(os.environ.get('TEST_REMOTE_CODE','0'))
+ body='answer received: '+args[-1]
+ code=int(os.environ.get('TEST_REMOTE_CODE','0'))
  print(json.dumps({'stdout':base64.b64encode(body.encode()).decode(),'stderr':base64.b64encode('remote diagnostic'.encode()).decode(),'code':code}))
 `,{mode:0o755});
-  const env={...process.env,PATH:dir+':'+process.env.PATH,TEST_HC_LOG:log,TEST_BADGE_ROW:JSON.stringify(row()),XDG_STATE_HOME:path.join(dir,'state')};
+  const env={...process.env,PATH:dir+':'+process.env.PATH,TEST_HC_LOG:log,XDG_STATE_HOME:path.join(dir,'state')};
   return {dir,env,log,run(script,args=[],extra={}){return JSON.parse(execFileSync('python3',['-c',script,...args],{env:{...env,...extra},encoding:'utf8'}));},close(){fs.rmSync(dir,{recursive:true,force:true});}};
 }
-test('remote badges unwrap hc JSON, qualify only local hc waiters, isolate an unavailable machine',()=>{
+function badgeFile(f, machine, value=row()) {
+  const base=path.join(f.env.XDG_STATE_HOME,'vega','badges');
+  const dir=machine ? path.join(base,'remote',machine) : path.join(base,'v2');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,Buffer.from(value.project).toString('hex')+'.json'),JSON.stringify(value));
+}
+test('badges read local cache, qualify remote hc waiters and run no hc exec',async()=>{
   const h=load('vega'),f=transportFixture();
   try {
-    const result=f.run(vm.runInContext('collectBadges',h.api),[vm.runInContext('readBadges',h.api),'[]']);
-    assert.equal(result.rows.length,1);
-    assert.equal(result.rows[0].machine,'ganymede');
-    assert.equal(result.rows[0].decision_texts[0].question,'What next?');
-    assert.equal(result.rows[0].checkout,'/repo with spaces');
-    assert.deepEqual(result.rows[0].waiting_panes,[{pane:'hc:ganymede/t7',name:'Remote',attention:'asking'}]);
-    assert(result.errors.some(e=>e.source==='broken' && e.message==='hc broken badges unavailable'));
-    assert(!fs.readFileSync(f.log,'utf8').includes('"--on", "offline"'));
+    badgeFile(f, '', {...row(),project:'local'});
+    badgeFile(f, 'ganymede', {...row(),machine:'spoofed',waiting_panes:[
+      {pane:'hc:t7',name:'Remote',attention:'asking'},{pane:'w1:p1'},{pane:'other/t8'},{pane:'t7 --flag'}]});
+    badgeFile(f, 'ganymede', {...row(),project:'stale',at:Date.now()/1000-61});
+    badgeFile(f, 'offline');
+    badgeFile(f, 'broken');
+    const cache=path.join(f.env.XDG_STATE_HOME,'vega','badges','remote');
+    fs.writeFileSync(path.join(cache,'broken','bad.json'),'{');
+    fs.writeFileSync(path.join(cache,'errors.json'),JSON.stringify({at:Date.now()/1000,errors:{ganymede:'KV timeout',offline:'KV timeout'}}));
+    let result;
+    h.api.exec=async(bin,args)=>{
+      assert.equal(bin,'python3');
+      result=f.run(args[1],args.slice(2));
+      return {code:0,stdout:JSON.stringify(result)};
+    };
+    h.mod.seen=new Set();h.mod.watching=true;
+    await h.mod.badges(h.cx);
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.log,'utf8').trim()),['machine','ls','--json']);
+    assert.deepEqual(result.errors.map(e=>e.source).sort(),['broken','ganymede']);
+    const rows=h.state.get('vega.badges');
+    assert.deepEqual(Array.from(rows,r=>r.machine),['','broken','ganymede']);
+    const remote=rows.find(r=>r.machine==='ganymede');
+    assert.equal(remote.decision_texts[0].question,'What next?');
+    assert.equal(remote.checkout,'/repo with spaces');
+    assert.deepEqual(JSON.parse(JSON.stringify(remote.waiting_panes)),[{pane:'hc:ganymede/t7',name:'Remote',attention:'asking'}]);
   } finally { f.close(); }
+});
+test('remote badges skip paused and known Windows machines',()=>{
+  const h=load('vega'),f=transportFixture();
+  try {
+    badgeFile(f,'ganymede');badgeFile(f,'broken');
+    const cfg=path.join(f.dir,'config');fs.mkdirSync(path.join(cfg,'vega'),{recursive:true});
+    fs.writeFileSync(path.join(cfg,'vega','paused-machines'),'# off for now\nganymede\n');
+    const result=f.run(vm.runInContext('readBadges',h.api),['[]','["broken"]'],{XDG_CONFIG_HOME:cfg});
+    assert.deepEqual(result.rows,[]);
+    assert.equal(result.machines.find(m=>m.name==='ganymede').state,'paused');
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.log,'utf8').trim()),['machine','ls','--json']);
+  } finally { f.close(); }
+  h.mod.markWindows('io-win');
+  assert.equal(JSON.stringify(h.state.get('vega.windows-machines')),'["io-win"]');
+  assert.equal(h.storage.get('windows-machines'),'["io-win"]');
 });
 test('remote action retains Unicode argv, remote cwd and wrapped failure status',()=>{
   const h=load('vega-inbox'),f=transportFixture();
@@ -1134,8 +1177,9 @@ test('timed-out machine list uses the last inventory and still reads connected r
   const h=load('vega'),f=transportFixture();
   try {
     // Shorten the transport deadline for the fake slow command; no real hc/core is used.
-    const script=vm.runInContext('collectBadges',h.api).replace('timeout=12','timeout=1.5');
-    const result=f.run(script,[vm.runInContext('readBadges',h.api),JSON.stringify([{name:'ganymede',state:'connected'}])],{TEST_MACHINE_SLOW:'1'});
+    badgeFile(f,'ganymede');
+    const script=vm.runInContext('readBadges',h.api).replace('timeout=12','timeout=1.5');
+    const result=f.run(script,[JSON.stringify([{name:'ganymede',state:'connected'}]),'[]'],{TEST_MACHINE_SLOW:'1'});
     assert.deepEqual(result.errors,[{source:'machines',message:'hc machine ls slow (1.5 s)'}]);
     assert.equal(result.machines[0].name,'ganymede');
     assert.equal(result.rows[0].machine,'ganymede');
@@ -2618,6 +2662,13 @@ test('registered bundle forwards all ports in one action and stops its one maste
   assert.deepEqual(h.calls[1],['stop',['1']]);assert.equal(h.mod.forwards.size,0);
 });
 
+test('services private targets accept tailnet SSH names and reject other hosts',()=>{
+  const h=load('vega-services');
+  const privateTarget=vm.runInContext('privateTarget',h.api);
+  for(const t of ['rhea','mhild@rhea.tailc66a3b.ts.net','ganymede','hild@io-wsl.tailc66a3b.ts.net']) assert.equal(privateTarget(t),true,t);
+  for(const t of ['puck','mhild@puck.tailc66a3b.ts.net','rhea.example.com','evil.rhea.tailc66a3b.ts.net',null]) assert.equal(privateTarget(t),false,String(t));
+});
+
 test('services refresh renders fake snapshots and opens the forwarded URL',async()=>{
   const h=load('vega-services');
   let scans=0;
@@ -2781,6 +2832,8 @@ test('services shows a Browsers group with colours, scope and a two-step close',
       {session:'no-owner',colour:'#3d73cc',state:'unowned',pane:null,project:null,headed:null,age:null}],
       loose:[{pid:900,headed:true,n:3}]}});
   const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  assert(JSON.stringify(h.render()).includes('Browsers (3)'));assert(!JSON.stringify(h.render()).includes('mine-live'),'collapsed by default');
+  nodes(h.render()).find(n=>n.idValue==='browsers-toggle').handlers.on_click({},h.cx);
   const text=JSON.stringify(h.render());
   assert(text.includes('Browsers'));
   assert(text.includes('mine-live'));assert(text.includes('headed'));
@@ -2850,6 +2903,11 @@ test('keychain indicator includes agent count, fix hint and expires agent claims
   assert(lock.tooltipValue.includes('empty · 0 keys'));
   assert(lock.tooltipValue.includes('Terminal.app'));
   assert(lock.tooltipValue.includes('--apple-use-keychain'));
+  h.mod.applyKeychains([{...sample,agent:{state:'unused'}}],now,h.cx);
+  lock=elements(h.render()).find(n=>n.idValue==='keychain-localmac');
+  assert(lock.tooltipValue.includes('no local.ssh-agent on this host'));
+  assert(!lock.tooltipValue.includes('Terminal.app'));
+  assert(!texts(lock).some(x=>x.includes('?')));
   h.mod.applyKeychains([sample],now-181,h.cx);
   lock=elements(h.render()).find(n=>n.idValue==='keychain-localmac');
   assert(lock.tooltipValue.includes('agent.sock: unknown'));
@@ -2893,4 +2951,433 @@ test('browser listeners and daemon descendants never become services',()=>{
   const terms=[{address:'t1',state:'live',pid:10,labels:{'herdr.space':'s','vega.project-id':'a'}}];
   const rows=attribute(snapshot,null,terms,[{id:'s',name:'A'}],[]);
   assert.deepEqual(Array.from(rows,r=>r.pid),[104]);
+});
+
+test('clicked-link forwards sit under their space and fold the scanned row of that port', () => {
+  const h=load('vega-services');
+  h.api.terminals=()=>[{address:'ganymede/t8f',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}}];
+  h.api.spaces=()=>[{id:'ganymede/s1',name:'Rally'}];
+  h.api.focused=()=>({terminal:'ganymede/t8f'});
+  const scanned={key:'scan-5173',machine:'ganymede',port:5173,host:'127.0.0.1',project:'org/a',space:'ganymede/s1',spaceName:'Rally',title:'Vite',name:'node'};
+  Object.assign(h.mod,{rows:[scanned],errors:[],forwards:new Map(),pending:new Set(),targets:new Map([['ganymede','ganymede']])});
+  h.state.set('vega.services.links',{'ganymede|127.0.0.1|5173':{id:'1',local:5173,machine:'ganymede',host:'127.0.0.1',port:5173,url:'http://localhost:5173/',terminal:'ganymede/t8f',space:'ganymede/s1'}});
+  const text=JSON.stringify(h.render());
+  assert(text.includes('"a"'));assert(text.includes('Rally · ganymede'));
+  assert(text.includes('Vite :5173')); assert(text.includes('Forwarded · clicked link in ganymede/t8f'));
+  assert(!text.includes('address-scan-5173'),'scanned row is folded into the link row');
+  assert(!text.includes('Clicked links'));
+});
+
+function loadLink({machines=[{name:'ganymede',target:'ganymede'},{name:'puck',target:'mhild@puck'}],helper=action=>action==='status'?{alive:true}:{local:5173}}={}) {
+  const state=new Map(), calls=[];
+  const api={JSON,Math,Date,Object,Number,String,Error,
+    shared:k=>state.get(k),setShared:(k,v)=>state.set(k,v),appHome:()=>'/app',
+    hc:async()=>({code:0,stdout:JSON.stringify({machines})}),
+    exec:async(cmd,args)=>{calls.push([cmd,...args]);
+      if(args[0]==='-m')return {code:0,stdout:''};
+      return {code:0,stdout:JSON.stringify(helper(args[1],args.slice(2))??{})};}};
+  const context=vm.createContext(api);
+  for(const file of ['model.js','link.js']){
+    const code=fs.readFileSync(new URL(`../config/herdr-app/mods/vega-services/${file}`,import.meta.url),'utf8')
+      .replace(/^import [\s\S]*?;\r?\n/gm,'').replaceAll('export async function','async function').replaceAll('export function','function').replaceAll('export const','const');
+    vm.runInContext(code,context);
+  }
+  return {handle:vm.runInContext('handleLink',context),api:context,state,calls};
+}
+const click=(url,machine='ganymede')=>({link:{kind:'url',raw:url,url},source:{terminal:'ganymede/t8f',machine,cwd:null,pane:null,tab:null,space:null}});
+
+function loadBeadLink({prefixes = {}, databases = {}, projects = [], badges = [], beads = [], ready = [], showCode = 0} = {}) {
+  const h = load('vega-sidebar', {allowFocus: true});
+  h.state.set('vega.badges', badges.map(row => ({...row, at: Date.now()/1000})));
+  const bd = (args, machine, cwd) => {
+    const key = `${machine || 'local'}:${cwd}`;
+    if (args[0] === 'info') {
+      const issue_prefix = prefixes[key];
+      if (!issue_prefix) return {code: 1, stderr: 'checkout unavailable'};
+      return {code: 0, stdout: JSON.stringify({config: {issue_prefix}, database_path: databases[key]})};
+    }
+    if (args[0] === 'show') {
+      return showCode ? {code: showCode, stderr: 'Issue not found\nMore detail'} :
+        {code: 0, stdout: JSON.stringify(beads.filter(b => b.id === args[1]))};
+    }
+    return {code: 0, stdout: JSON.stringify(args[0] === 'ready' ? ready : [])};
+  };
+  h.api.exec = async (command, args, options) => {
+    h.calls.push(['exec', command, args, options]);
+    if (command === 'vega' && args[0] === 'bd') return {code: 0, stdout: JSON.stringify({projects})};
+    if (command === 'bd') return bd(args, options.on, options.cwd);
+    if (command === 'python3' && args[4] === 'bd') {
+      return {code: 0, stdout: JSON.stringify(bd(args.slice(5), args[2], args[3]))};
+    }
+    return {code: 0, stdout: '{}'};
+  };
+  const code = fs.readFileSync(new URL('../config/herdr-app/mods/vega-sidebar/link.js', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace('export async function', 'async function');
+  vm.runInContext(code, h.api);
+  return {...h, handle: vm.runInContext('handleLink', h.api)};
+}
+
+const linkedReady = {id: 'web-app-0h4c.107', title: 'Ready issue', status: 'open', description: 'Ready details', priority: 2};
+const linkedClosed = {id: 'web-app-0h4c.108', title: 'Closed issue', status: 'closed', description: 'Closed details', priority: 1};
+const withId = (view, id) => elements(view).find(node => node.idValue === id);
+
+test('project window grows and shrinks in place and preserves the active tab and linked bead', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
+    beads: [linkedReady],
+  });
+  const latest = () => h.calls.filter(([kind]) => kind === 'open').at(-1)[1];
+  await h.handle(click(`vega-bead:${linkedReady.id}`, null));
+  const original = latest();
+  assert.deepEqual([original.width, original.height], [640, 0.7]);
+  h.setProps({...original.props, overlay: 'window'});
+  h.mod.init({}, h.cx);
+  await h.flush();
+  withId(h.render(), 'project-tab-overview').handlers.on_click(null, h.cx);
+  const sizes = [['project-grow', 'Wide', 0.6, 0.8], ['project-grow', 'Near full', 0.9, 0.9],
+    ['project-shrink', 'Wide', 0.6, 0.8], ['project-shrink', 'Normal', 640, 0.7]];
+  for (const [id, next, width, height] of sizes) {
+    const button = withId(h.render(), id);
+    assert(button.tooltipValue.includes(next));
+    button.handlers['on_mouse_down:left'](null, h.cx);
+    assert.equal(h.calls.at(-1)[0], 'stop');
+    button.handlers.on_click(null, h.cx);
+    const resized = latest();
+    assert.equal(resized.key, original.key);
+    assert.deepEqual([resized.width, resized.height], [width, height]);
+    assert.deepEqual({...resized.props}, {...original.props, tab: 'overview', projectWindowSize: next});
+    assert.equal(h.storage.get('project-window-size'), next);
+    h.setProps({...resized.props, overlay: 'window'});
+    assert(withId(h.render(), 'project-body-overview'));
+    await h.flush();
+    if (next === 'Near full') {
+      const opens = h.calls.filter(([kind]) => kind === 'open').length;
+      withId(h.render(), 'project-grow').handlers.on_click(null, h.cx);
+      assert.equal(h.calls.filter(([kind]) => kind === 'open').length, opens, 'grow stops at Near full');
+    }
+  }
+  const opens = h.calls.filter(([kind]) => kind === 'open').length;
+  withId(h.render(), 'project-shrink').handlers.on_click(null, h.cx);
+  assert.equal(h.calls.filter(([kind]) => kind === 'open').length, opens, 'shrink stops at Normal');
+  assert(!h.calls.some(([kind]) => kind === 'close'));
+  withId(h.render(), 'project-tab-board').handlers.on_click(null, h.cx);
+  assert(withId(h.render(), `linked-bead-${linkedReady.id}`));
+  withId(h.render(), 'clear-linked-bead').handlers.on_click(null, h.cx);
+  withId(h.render(), 'project-grow').handlers.on_click(null, h.cx);
+  assert.equal(latest().props.tab, 'board');
+  assert.equal(latest().props.bead, null);
+});
+
+test('project window opens at the viewer preference from the footer, sidebar, and bead links', async () => {
+  const h = load('vega-sidebar');
+  const link = loadBeadLink({
+    prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
+  });
+  const footer = load('vega');
+  const sidebar = load('vega-sidebar');
+  for (const target of [footer, sidebar, link]) target.api.shared = h.api.shared;
+  const project = 'team/web-app';
+  const latest = target => target.calls.filter(([kind]) => kind === 'open').at(-1)[1];
+  h.storage.set('project-window-size', 'invalid');
+  h.mod.openProject(project, null, 'overview', true);
+  assert.equal(latest(h).props.projectWindowSize, 'Normal');
+  h.storage.set('project-window-size', 'Wide');
+  h.mod.openProject(project, null, 'overview', true);
+  assert.equal(latest(h).props.projectWindowSize, 'Wide');
+  h.setProps({...latest(h).props, overlay: 'window'});
+  h.mod.init({}, h.cx);
+  h.api.localStorage = {getItem() { throw new Error('unavailable'); }, setItem() { throw new Error('unavailable'); }};
+  h.mod.openProject(project, null);
+  assert.equal(latest(h).props.projectWindowSize, 'Normal');
+  withId(h.render(), 'project-grow').handlers.on_click(null, h.cx);
+  assert.equal(latest(h).key, 'vega-project-follow');
+  assert.equal(latest(h).props.projectWindowSize, 'Near full');
+  footer.mod.ctx = {project, uac: {address: 't7'}};
+  const reopen = async () => {
+    for (const target of [footer, sidebar, link]) target.calls.length = 0;
+    footer.mod.openProject('overview');
+    sidebar.mod.openProject(project, null);
+    await link.handle(click(`vega-bead:${linkedReady.id}`, null));
+    for (const target of [footer, sidebar, link]) {
+      const spec = latest(target);
+      assert.equal(spec.key, `vega-project-${project}`);
+      assert.deepEqual([spec.width, spec.height], [0.9, 0.9]);
+      assert.equal(target.storage.get('project-window-size'), 'Near full');
+    }
+  };
+  await reopen();
+  h.state.clear();
+  await reopen();
+});
+
+test('bead links open the remote Board with the worktree bead expanded and highlighted', async () => {
+  const h = loadBeadLink({
+    prefixes: {'ganymede:/a worktree': 'web-app', 'ganymede:/main': 'web-app', 'local:/other': 'web-app'},
+    databases: {'ganymede:/a worktree': '/store', 'ganymede:/main': '/store', 'local:/other': '/other-store'},
+    badges: [{project: 'team/web-app', machine: 'ganymede', checkout: '/main'}],
+    projects: [{project: 'team/other', checkout: '/other'}],
+    beads: [linkedReady], ready: [linkedReady],
+  });
+  h.api.terminals = () => [{address: 'ganymede/t1', state: 'live',
+    labels: {'vega.role': 'uac', 'vega.project-id': 'team/web-app'}}];
+  h.api.theme = () => ({raised: 'raised', accent: 'accent', surface: 'surface'});
+  const c = click(`vega-bead:${linkedReady.id}`);
+  c.source.cwd = '/a worktree';
+  assert.equal(await h.handle(c), 'handled');
+  const overlay = h.calls.at(-1)[1];
+  assert.equal(overlay.mod, 'vega-sidebar');
+  assert.equal(overlay.kind, 'window');
+  assert.equal(overlay.key, 'vega-project-team/web-app');
+  assert.equal(overlay.props.uac, 'ganymede/t1');
+  assert.equal(overlay.props.tab, 'board');
+  assert.equal(overlay.props.bead, linkedReady.id);
+  h.setProps({...overlay.props, overlay: 'window'});
+  h.mod.init({}, h.cx);
+  await h.flush();
+  const show = h.calls.find(([kind, command, args]) => kind === 'exec' && command === 'python3' && args[5] === 'show');
+  assert.deepEqual(Array.from(show[2].slice(2)), ['ganymede', '/a worktree', 'bd', 'show', linkedReady.id, '--readonly', '--json']);
+  const view = h.render();
+  assert(withId(view, 'project-body-board'));
+  assert(texts(view).includes('LINKED'));
+  assert(texts(view).indexOf('LINKED') < texts(view).indexOf('IN PROGRESS 0'));
+  assert(texts(withId(view, `linked-bead-${linkedReady.id}`)).includes('Ready details'));
+  assert.equal(withId(view, `bead-${linkedReady.id}`).bgValue, 'raised');
+  withId(view, 'clear-linked-bead').handlers.on_click(null, h.cx);
+  const cleared = h.render();
+  assert(!texts(cleared).includes('LINKED'));
+  assert(!Object.hasOwn(withId(cleared, `bead-${linkedReady.id}`), 'bgValue'));
+});
+
+test('bead links switch an existing project window to Board and can pin a closed bead', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'web-app'}, projects: [{project: 'team/web-app', checkout: '/local'}],
+    beads: [linkedReady, linkedClosed],
+  });
+  const clickBead = async bead => {
+    assert.equal(await h.handle(click(`vega-bead:${bead.id}`, null)), 'handled');
+    const overlay = h.calls.at(-1)[1];
+    assert.equal(overlay.key, 'vega-project-team/web-app');
+    h.setProps({...overlay.props, overlay: 'window'});
+  };
+  await clickBead(linkedReady);
+  h.mod.init({}, h.cx);
+  await h.flush();
+  withId(h.render(), 'project-tab-overview').handlers.on_click(null, h.cx);
+  assert(withId(h.render(), 'project-body-overview'));
+
+  await clickBead(linkedClosed);
+  assert(withId(h.render(), 'project-body-board'));
+  await h.flush();
+  const updated = h.render();
+  assert(!withId(updated, `linked-bead-${linkedReady.id}`));
+  assert(texts(withId(updated, `linked-bead-${linkedClosed.id}`)).includes('closed'));
+  assert(texts(updated).includes('Closed details'));
+  withId(updated, 'clear-linked-bead').handlers.on_click(null, h.cx);
+  assert(!texts(h.render()).includes('LINKED'));
+  await clickBead(linkedClosed);
+  h.render();
+  await h.flush();
+  assert(texts(h.render()).includes('Closed details'));
+});
+
+test('bead links resolve against registered prefixes on either machine', async () => {
+  const h = loadBeadLink({
+    prefixes: {'local:/local': 'vega', 'puck:/remote': 'sk'},
+    projects: [{project: 'team/vega', checkout: '/local'}],
+    badges: [{project: 'team/spellkave', machine: 'puck', checkout: '/remote'}],
+  });
+  for (const [url, project, checkout, machine] of [
+    ['vega-bead://vega-lhc.1.2', 'team/vega', '/local', null],
+    ['vega-bead:sk-jay0', 'team/spellkave', '/remote', 'puck'],
+  ]) {
+    assert.equal(await h.handle(click(url)), 'handled');
+    const { props, key } = h.calls.at(-1)[1];
+    assert.equal(key, `vega-project-${project}`);
+    assert.equal(props.boardSource.checkout, checkout);
+    assert.equal(props.boardSource.machine, machine);
+  }
+});
+
+test('bead links use the clicked terminal project label for a worktree without a local badge', async () => {
+  const project = 'team/web-app';
+  const h = loadBeadLink({
+    prefixes: {'ganymede:/worktree': 'web-app', 'local:/main': 'web-app'},
+    projects: [{project, checkout: '/main'}],
+  });
+  const c = click(`vega-bead:${linkedReady.id}`);
+  c.source.cwd = '/worktree';
+  h.api.terminals = () => [{address: c.source.terminal, labels: {'vega.project-id': project}}];
+  assert.equal(await h.handle(c), 'handled');
+  const { props } = h.calls.at(-1)[1];
+  assert.equal(props.projectConfig, project);
+  assert.equal(props.boardSource.machine, 'ganymede');
+  assert.equal(props.boardSource.checkout, '/worktree');
+
+  h.api.terminals = () => [];
+  assert.equal(await h.handle(c), 'handled');
+  const fallback = h.calls.at(-1)[1].props;
+  assert.equal(fallback.projectConfig, project);
+  assert.equal(fallback.boardSource.machine, null);
+  assert.equal(fallback.boardSource.checkout, '/main');
+
+  const unregistered = loadBeadLink({prefixes: {'ganymede:/worktree': 'web-app'}});
+  assert.equal(await unregistered.handle(c), 'handled');
+  assert.equal(unregistered.calls.at(-1)[0], 'toast');
+  assert.match(unregistered.calls.at(-1)[1].body, /No reachable project uses the Beads prefix/);
+});
+
+test('bead links toast for invalid or unresolved links and show lookup failures on the Board', async () => {
+  const unknown = loadBeadLink();
+  assert.equal(await unknown.handle(click('https://example.com/')), 'pass');
+  for (const url of ['vega-bead:--help', 'vega-bead:vega-123?query', 'vega-bead:vega-123\n']) {
+    assert.equal(await unknown.handle(click(url)), 'handled');
+    assert.equal(unknown.calls.at(-1)[1].title, 'Invalid Beads link');
+  }
+  assert(unknown.calls.every(call => call[0] === 'toast'));
+  assert.equal(await unknown.handle(click('vega-bead:missing-123')), 'handled');
+  assert.match(unknown.calls.at(-1)[1].body, /No reachable project/);
+
+  const ambiguous = loadBeadLink({
+    prefixes: {'local:/a': 'dup', 'local:/b': 'dup'},
+    projects: [{project: 'team/a', checkout: '/a'}, {project: 'team/b', checkout: '/b'}],
+  });
+  assert.equal(await ambiguous.handle(click('vega-bead:dup-123')), 'handled');
+  assert.match(ambiguous.calls.at(-1)[1].body, /More than one project/);
+
+  const missing = loadBeadLink({
+    prefixes: {'local:/a': 'vega'}, projects: [{project: 'team/vega', checkout: '/a'}], showCode: 1,
+  });
+  const c = click('vega-bead:vega-123', null);
+  c.source.cwd = '/a';
+  assert.equal(await missing.handle(c), 'handled');
+  missing.setProps(missing.calls.at(-1)[1].props);
+  missing.mod.init({}, missing.cx);
+  await missing.flush();
+  assert(texts(missing.render()).includes('vega-123 · Issue not found'));
+});
+
+test('loopback links parse and rewrite to the local forward port', () => {
+  const h=loadLink();
+  const parse=vm.runInContext('loopbackLink',h.api), rewrite=vm.runInContext('rewriteLink',h.api);
+  const l=parse('http://localhost:5173/login?t=a%3D#x');
+  assert.equal(l.port,5173); assert.equal(l.host,'127.0.0.1');
+  assert.equal(rewrite(l,40001),'http://localhost:40001/login?t=a%3D#x');
+  assert.equal(parse('https://[::1]').port,443); assert.equal(parse('https://[::1]').host,'::1');
+  assert.equal(rewrite(parse('http://0.0.0.0:8080'),8080),'http://127.0.0.1:8080');
+  for(const bad of ['http://localhost.evil.com:80/','http://example.com','http://localhost:70000','ftp://localhost:21']) assert.equal(parse(bad),null,bad);
+});
+
+test('a remote loopback click forwards once, opens the local end and is shared', async () => {
+  const h=loadLink();
+  assert.equal(await h.handle(click('http://localhost:5173/app')),'handled');
+  const helper=h.calls.filter(c=>c[1]!=='-m').map(c=>c.slice(2));
+  assert.deepEqual(helper.map(c=>c[0]),['stop','start']);
+  assert.deepEqual(Array.from(helper[1]),['start','links','1','ganymede','127.0.0.1','5173','same']);
+  assert.deepEqual(Array.from(h.calls.at(-1)),['python3','-m','webbrowser','-t','http://localhost:5173/app']);
+  const f=h.state.get('vega.services.links')['ganymede|127.0.0.1|5173'];
+  assert.equal(f.local,5173); assert.equal(f.terminal,'ganymede/t8f');
+  h.calls.length=0;
+  assert.equal(await h.handle(click('http://localhost:5173/other')),'handled');
+  assert.deepEqual(h.calls.map(c=>c[1]==='-m'?'open':c[2]),['status','open']);
+});
+
+test('a taken local port falls back to an ephemeral forward', async () => {
+  const h=loadLink({helper:(action,args)=>{
+    if(action==='start'&&args.includes('same'))return {error:'Local port 127.0.0.1:3000 unavailable'};
+    return action==='start'?{local:41234}:{};}});
+  assert.equal(await h.handle(click('http://127.0.0.1:3000/')),'handled');
+  assert.equal(h.calls.at(-1)[4],'http://127.0.0.1:41234/');
+});
+
+test('local, non-private and non-loopback clicks pass to the default opener', async () => {
+  const h=loadLink();
+  assert.equal(await h.handle(click('http://localhost:5173/',null)),'pass');
+  assert.equal(await h.handle(click('http://localhost:5173/','puck')),'pass');
+  assert.equal(await h.handle(click('https://example.com/')),'pass');
+  assert.equal(await h.handle({link:{kind:'file',raw:'a',path:'a'},source:{machine:'ganymede'}}),'pass');
+  const unknown=loadLink({machines:[]});
+  assert.equal(await unknown.handle(click('http://localhost:5173/')),'pass');
+  assert.equal(h.calls.length+unknown.calls.length,0);
+});
+
+test('services lists every project, expands the focused one and folds scan errors into one quiet line', () => {
+  const h=load('vega-services');
+  h.api.terminals=()=>[{address:'t1',state:'live',labels:{'herdr.space':'s1','vega.project-id':'org/a','vega.role':'uac'}},
+    {address:'t2',state:'live',labels:{'herdr.space':'s2','vega.project-id':'org/b','vega.role':'uac'}}];
+  let focus={terminal:'t1',space:'s1'};h.api.focused=()=>focus;
+  Object.assign(h.mod,{forwards:new Map(),pending:new Set(),targets:new Map(),errors:['io-win: Unexpected end of JSON input','local: timeout'],rows:[
+    {key:'a',project:'org/a',space:'s1',spaceName:'Main',host:'127.0.0.1',port:80,name:'web'},
+    {key:'a2',project:'org/a',space:'s3',spaceName:'Side',host:'127.0.0.1',port:81,name:'api'},
+    {key:'b',project:'org/b',space:'s2',spaceName:'Other',host:'127.0.0.1',port:82,name:'db'}]});
+  const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  const find=id=>nodes(h.render()).find(n=>n.idValue===id);
+  let text=JSON.stringify(h.render());
+  assert(text.includes('2 hosts or reads failed'));assert(!text.includes('"io-win: Unexpected end of JSON input"'),'errors collapsed');
+  assert(find('errors-toggle').tooltipValue.includes('io-win'));
+  find('errors-toggle').handlers.on_click({},h.cx);assert(JSON.stringify(h.render()).includes('"io-win: Unexpected end of JSON input"'));
+  assert(find('group-org/b'),'other projects stay listed');
+  assert(text.includes('"a"'),'repo name as in the sidebar');assert.equal(find('group-org/a').items[1].tooltipValue,'org/a');
+  h.mod.projectNames={'org/b':{name:'Bravo'}};assert(JSON.stringify(h.render()).includes('"Bravo"'),'configured name wins');assert(!find('address-b'),'but collapsed');
+  assert(JSON.stringify(find('group-org/a')).includes('"2"'),'project count');
+  assert(find('address-a')&&find('address-a2'));assert(text.includes('Main · local')&&text.includes('Side · local'));
+  find('group-org/a').handlers.on_click({},h.cx);assert(!find('address-a'),'a click collapses the focused project');
+  find('group-org/b').handlers.on_click({},h.cx);assert(find('address-b'),'and expands another');
+  focus={terminal:'t2',space:'s2'};h.render();focus={terminal:'t1',space:'s1'};
+  assert(find('address-a'),'focus returning to a project expands it again');
+  assert.equal(h.calls.length,0);
+});
+
+test('terminals lists every live hc terminal and offers Peek and Open tab for ones without a space', () => {
+  const h=load('vega-terminals');
+  h.api.terminals=()=>[
+    {address:'t9p',name:'pimax-rbr',state:'live',labels:{'herdr.space':'s1'}},
+    {address:'t10h',name:'stall-fable',state:'live',parent:'proteus/t1by',cwd:'G:\\stall',labels:{}},
+    {address:'t9t',argv:['C:\\Windows\\powershell.exe'],state:'live',labels:{}},
+    {address:'t8',name:'gone',state:'exited',labels:{}},
+    {address:'w1',name:'window',state:'live',labels:{'vega.window':'1'}}];
+  h.api.panes=()=>[{pane:'p1',terminal:'t9p',focused:true},{pane:'p2',terminal:null,mod:'files'}];
+  h.api.spaces=()=>[{id:'s1',name:'pimax-rbr'}];
+  const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  const tree=h.render(), text=JSON.stringify(tree), find=id=>nodes(h.render()).find(n=>n.idValue===id);
+  assert(text.includes('Without space (2)'));assert(text.includes('stall-fable'));assert(text.includes('powershell.exe'));
+  assert(!text.includes('"gone"')&&!text.includes('"window"'),'finished and window terminals are left out');
+  assert(text.includes('pimax-rbr (1)'));
+  find('keep-t10h').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','terminal.keep',{terminal:'t10h'}]));
+  find('peek-t9t').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','terminal.show',{terminal:'t9t'}]));
+  find('placed-t9p').handlers.on_click();assert.equal(JSON.stringify(h.calls.at(-1)),JSON.stringify(['run','pane.focus',{pane:'p1'}]));
+});
+
+test('services orders projects like the sidebar drag order, unknown ones by name after', () => {
+  const h=load('vega-services');
+  h.api.terminals=()=>[];h.api.focused=()=>null;
+  Object.assign(h.mod,{forwards:new Map(),pending:new Set(),targets:new Map(),errors:[],rows:['x/alpha','x/beta','x/gamma','x/delta'].map((p,i)=>
+    ({key:p,project:p,space:'s',spaceName:'S',host:'127.0.0.1',port:80+i,name:'n'}))});
+  const nodes=root=>[root,...(root?.items??[]).filter(x=>x&&typeof x==='object').flatMap(nodes)];
+  const groups=()=>nodes(h.render()).map(n=>n.idValue).filter(i=>typeof i==='string'&&i.startsWith('group-'));
+  assert.deepEqual(groups(),['group-x/alpha','group-x/beta','group-x/delta','group-x/gamma']);
+  h.state.set('vega.project-order',['x/gamma','x/alpha']);
+  assert.deepEqual(groups(),['group-x/gamma','group-x/alpha','group-x/beta','group-x/delta']);
+});
+
+test('services shows what a port is for and opens database URLs and local apps', async () => {
+  const h=load('vega-services');
+  h.api.window=()=>({platform:'macos'});h.api.terminals=()=>[];h.api.focused=()=>({terminal:'x'});
+  const rows=[
+    {key:'dolt',project:'p',space:'s',spaceName:'S',host:'127.0.0.1',port:59377,name:'dolt',scheme:'mysql',kind:'SQL',detail:'Dolt SQL server · beads spellkave'},
+    {key:'cdp',project:'p',space:'s',spaceName:'S',host:'127.0.0.1',port:9224,name:'Helium',scheme:'http',kind:'CDP',detail:'Chrome DevTools Protocol · profile vpn',app:'/Applications/Helium.app'},
+    {key:'socks',project:'p',space:'s',spaceName:'S',host:'127.0.0.1',port:1080,name:'ssh',scheme:'socks5',kind:'SOCKS',detail:'SOCKS proxy (ssh -D) via puck'}];
+  Object.assign(h.mod,{rows,errors:[],forwards:new Map(),pending:new Set(),targets:new Map(),opened:new Map([['p',true]])});
+  const text=JSON.stringify(h.render());
+  assert(text.includes('SQL · beads spellkave'));assert(text.includes('SOCKS · via puck'));assert(text.includes('CDP · profile vpn'));
+  h.api.exec=async(...a)=>{h.calls.push(['exec',...a]);return {code:0,stdout:''};};
+  h.mod.activate(rows[0],h.cx);await h.flush();
+  assert.equal(JSON.stringify(h.calls.at(-1).slice(1,3)),JSON.stringify(['open',['mysql://127.0.0.1:59377']]));
+  h.mod.activate(rows[1],h.cx);await h.flush();
+  assert.equal(h.calls.at(-1)[1],'open','CDP is HTTP but opens the browser over its own API: http stays a web URL');
+  h.mod.activate(rows[2],h.cx);await h.flush();
+  assert.equal(h.calls.at(-2)[0],'clipboard');assert.equal(h.calls.at(-2)[1],'socks5://127.0.0.1:1080');
+  h.api.exec=async(...a)=>{h.calls.push(['exec',...a]);return {code:1,stderr:'no application'};};
+  h.mod.activate(rows[0],h.cx);await h.flush();
+  assert.equal(h.calls.at(-2)[1],'mysql://127.0.0.1:59377','copied when no app handles the scheme');
+  assert.match(h.calls.at(-1)[1].title,/No app opens mysql/);
 });

@@ -147,8 +147,52 @@ pub fn send(target: &str, text: &str, footer: Footer) -> Result<(), Failure> {
         ));
     }
     let remote = machine().is_some() || parse(pane).is_some_and(|p| p.machine.is_some());
-    hc_local(&["send", pane, &body(text, footer, remote)?])?;
+    wait_for_empty_input(pane)?;
+    let sent = hc_local(&["send", pane, &body(text, footer, remote)?])?;
+    // vega-rzxt: Codex on Windows ConPTY can keep a long multiline paste in its
+    // composer; hc then reports started:false. One Enter submits it.
+    if unsubmitted(&sent, &info(pane)?) {
+        hc_local(&["keys", pane, "enter"])?;
+    }
     Ok(())
+}
+/// Never type into a person's unsent draft: hc's own key-count gate is off
+/// (vega config unit hc.config, `draft_wait = 0`), so wait until the visible
+/// input box is empty, at most `VEGA_MUX_DRAFT_WAIT_MS` (default 60 s). A
+/// screen without a known input box (shell, unreadable) goes ahead.
+fn wait_for_empty_input(pane: &str) -> Result<(), Failure> {
+    let wait = env::var("VEGA_MUX_DRAFT_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60_000);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(wait);
+    loop {
+        let shown = hc_local(&["read", "--lines", "0", pane])
+            .ok()
+            .and_then(|v| v["text"].as_str().map(String::from));
+        if !shown.as_deref().is_some_and(holds_draft) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Failure::new(
+                "draft_pending",
+                format!("{pane} has an unsent draft in its input box"),
+                "retry later, or `vega post send` (it waits until the input box is clear)",
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    }
+}
+fn holds_draft(screen: &str) -> bool {
+    use vega_herdr::draft::{draft, Draft};
+    matches!(draft(screen), Draft::Text(_) | Draft::Opaque)
+}
+/// The send did not start a turn and the agent is still idle at that turn.
+fn unsubmitted(sent: &Value, now: &Value) -> bool {
+    sent["started"] == false
+        && sent["status"] != "working"
+        && now["status"]["state"] != "working"
+        && now["turn"] == sent["turn"]
 }
 pub fn close(target: &str) -> Result<(), Failure> {
     let t = match info(target) {
@@ -265,6 +309,22 @@ pub fn home(all: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_unstarted_send_to_an_idle_agent_needs_one_enter() {
+        let idle = json!({"status":{"state":"idle"},"turn":3});
+        assert!(unsubmitted(&json!({"started":false,"status":"done","turn":3}), &idle));
+        let claude = |input: &str| {
+            format!("transcript\n────────\n❯ {input}\n────────\n  ? for shortcuts\n")
+        };
+        assert!(holds_draft(&claude("half a sentence")));
+        assert!(!holds_draft(&claude("")));
+        assert!(!holds_draft("~\n❯ ls\n"), "a shell prompt is no input box");
+        assert!(!unsubmitted(&json!({"started":true,"status":"working","turn":4}), &idle));
+        let working = json!({"status":{"state":"working"},"turn":3});
+        assert!(!unsubmitted(&json!({"started":false,"status":"done","turn":3}), &working));
+        let next = json!({"status":{"state":"idle"},"turn":4});
+        assert!(!unsubmitted(&json!({"started":false,"status":"done","turn":3}), &next));
+    }
     #[test]
     fn worktree_cleanup_only_takes_owned_unshared_placeholder() {
         let worker =

@@ -90,6 +90,10 @@ pub enum Action {
         /// completed owners' UACs and pins drift once writers resume
         #[arg(long)]
         host: Vec<String>,
+        /// A planned host that is switched off for good (e.g. io, WSL off since
+        /// 2026-11-27): not required to publish; an error if it is live after all
+        #[arg(long)]
+        retired: Vec<String>,
     },
     /// Restore this host's journal; writers must stay stopped until old deploy
     Rollback,
@@ -492,12 +496,15 @@ fn restore(root: &Path, original: &Snapshot, writes: &Snapshot) -> Result<(), St
 }
 
 /// A completed host checks protocol compatibility, not flag-day membership.
-/// Before completion the audited inventory still bounds migration participants.
+/// Before completion the audited inventory still bounds migration participants,
+/// unless `peers` is set: a late host without a registry projection has no
+/// claims to collide with post-cutover v2 peers (io-win), so it accepts them.
 fn check_live(
     entries: &BTreeMap<String, Value>,
     bundle: &Bundle,
     now: i64,
     completed: bool,
+    peers: bool,
 ) -> Result<(), String> {
     if completed {
         reject_legacy(entries)?;
@@ -509,7 +516,7 @@ fn check_live(
                 .as_i64()
                 .is_some_and(|at| now - at <= vega_registry::FRESH.as_secs() as i64)
             && (v["schema"] != 2
-                || (!completed && !bundle.hosts.iter().any(|p| p.host == owner)))
+                || (!completed && !peers && !bundle.hosts.iter().any(|p| p.host == owner)))
         {
             return Err(format!(
                 "mixed version or unplanned live host: {owner}; stop it before cutover/rejoin"
@@ -699,7 +706,7 @@ fn run_inner(action: Action) -> Result<(), String> {
             );
             Ok(())
         }
-        Action::Verify { host } => {
+        Action::Verify { host, retired } => {
             let root = crate::service::state_dir().map_err(|e| e.message)?;
             let bundle: Bundle = read(&root.join(BUNDLE))?;
             let plans = projection_hosts(&bundle, &host)?;
@@ -707,13 +714,16 @@ fn run_inner(action: Action) -> Result<(), String> {
                 let c = vega_registry::connect("identity verify").await?;
                 let kv = vega_registry::bucket(&c).await?;
                 let entries = raw_entries(&kv).await?;
-                verify_deployment(&entries, &bundle, now(), completed(&root, &crate::host())?)?;
+                verify_deployment(&entries, &bundle, now(), completed(&root, &crate::host())?, &retired)?;
                 for p in &plans {
                     p.registry.verify(&c, &kv).await?;
                 }
                 Ok::<_, String>(())
             })?;
             println!("identity: all planned owners publish v2; no legacy keys remain");
+            if !retired.is_empty() {
+                println!("retired (not required to publish): {}", retired.join(", "));
+            }
             if !host.is_empty() {
                 println!("projection: verified for {}", host.join(", "));
             }
@@ -1189,7 +1199,7 @@ async fn startup_inner() -> Result<(), String> {
             Ok(c) if !p.inbox_only => {
                 let kv = vega_registry::bucket(&c).await?;
                 let entries = raw_entries(&kv).await?;
-                check_live(&entries, &bundle, now(), true)?;
+                check_live(&entries, &bundle, now(), true, true)?;
             }
             Ok(_) => {}
             Err(e) if e.code == "broker_unreachable" => {}
@@ -1232,7 +1242,7 @@ async fn startup_inner() -> Result<(), String> {
     } else {
         let kv = vega_registry::bucket(&c).await?;
         let live = raw_entries(&kv).await?;
-        check_live(&live, &bundle, now(), false)?;
+        check_live(&live, &bundle, now(), false, p.registry.projection.is_empty())?;
         // An original key may already be absent after an interruption. Existing
         // owned values must still equal either original or planned payloads.
         for (key, value) in &live {
@@ -1325,7 +1335,8 @@ fn completed(root: &Path, host: &str) -> Result<bool, String> {
 pub fn guard(entries: &BTreeMap<String, Value>) -> Result<(), String> {
     let root = crate::service::state_dir().map_err(|e| e.message)?;
     let bundle: Bundle = read(&root.join(BUNDLE))?;
-    check_live(entries, &bundle, now(), completed(&root, &crate::host())?)?;
+    let done = completed(&root, &crate::host())?;
+    check_live(entries, &bundle, now(), done, done)?;
     reject_legacy(entries)
 }
 
@@ -1388,11 +1399,13 @@ fn validate_grants(bundle: &Bundle) -> Result<(), String> {
         }
         for subject in &allow.publish {
             if sensitive.iter().any(|pattern| overlaps(subject, pattern)) {
-                // Exact theme reads are unchanged by the project cutover.
+                // Exact theme reads and the reader's own lanista host record
+                // are unchanged by the project cutover.
                 let prefix = "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.";
                 if let Some(key) = subject.strip_prefix(prefix) {
-                    if key.split('.').count() == 2
-                        && key.ends_with(".theme")
+                    let theme = key.split('.').count() == 2 && key.ends_with(".theme");
+                    let own_lanista = key == format!("{}.lanista.host", p.host);
+                    if (theme || own_lanista)
                         && crate::auth::parse_registry_read(&format!("{}={key}", p.host)).is_ok()
                     {
                         continue;
@@ -1434,7 +1447,11 @@ fn verify_deployment(
     bundle: &Bundle,
     now: i64,
     completed: bool,
+    retired: &[String],
 ) -> Result<(), String> {
+    if let Some(h) = retired.iter().find(|h| !bundle.hosts.iter().any(|p| &p.host == *h)) {
+        return Err(format!("retired host {h} is not in the audited bundle"));
+    }
     validate_bundle(
         bundle,
         &bundle
@@ -1443,9 +1460,18 @@ fn verify_deployment(
             .map(|p| p.host.clone())
             .collect::<Vec<_>>(),
     )?;
-    check_live(entries, bundle, now, completed)?;
+    check_live(entries, bundle, now, completed, completed)?;
     reject_legacy(entries)?;
     for p in bundle.hosts.iter().filter(|p| !p.inbox_only) {
+        if retired.contains(&p.host) {
+            let live = entries.get(&vega_registry::beat_key(&p.host)).is_some_and(|b| {
+                b["at"].as_i64().is_some_and(|at| now - at <= vega_registry::FRESH.as_secs() as i64)
+            });
+            if live {
+                return Err(format!("{} is marked retired but publishes a fresh beat", p.host));
+            }
+            continue;
+        }
         let beat = entries
             .get(&vega_registry::beat_key(&p.host))
             .ok_or_else(|| format!("{} has not republished", p.host))?;
@@ -1678,21 +1704,60 @@ mod tests {
     fn old_or_unplanned_offline_host_cannot_rejoin_and_completion_needs_every_owner() {
         let b = bundle(fixture("a", "p1"));
         let mut entries = BTreeMap::from([("a.beat".into(), json!({"schema":2,"at":100}))]);
-        verify_deployment(&entries, &b, 100, false).unwrap();
+        verify_deployment(&entries, &b, 100, false, &[]).unwrap();
         let (legacy, value) = b.hosts[0].registry.backup.first_key_value().unwrap();
         entries.insert(legacy.clone(), value.clone());
-        check_live(&entries, &b, 100, false).unwrap(); // migration may see planned legacy
+        check_live(&entries, &b, 100, false, false).unwrap(); // migration may see planned legacy
         assert!(reject_legacy(&entries).is_err()); // completed publication may not
         entries.remove(legacy);
         entries.insert("old.beat".into(), json!({"schema":2,"at":100}));
-        assert!(check_live(&entries, &b, 100, false).is_err());
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
         entries.remove("old.beat");
         entries.insert("a.beat".into(), json!({"at":100}));
-        assert!(check_live(&entries, &b, 100, false).is_err());
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
         entries.insert("a.beat".into(), json!({"schema":2,"at":1}));
-        assert!(verify_deployment(&entries, &b, 1000, false).is_err());
+        assert!(verify_deployment(&entries, &b, 1000, false, &[]).is_err());
         entries.insert("unplanned.uac.old".into(), json!({"project":"/old"}));
-        assert!(check_live(&entries, &b, 1000, false).is_err());
+        assert!(check_live(&entries, &b, 1000, false, false).is_err());
+    }
+
+    #[test]
+    fn retired_host_is_skipped_only_while_it_stays_offline() {
+        // io (WSL on io-win) is off for good since 2026-11-27 (orr-l6c9).
+        let mut b = bundle(fixture("a", "p1"));
+        let mut io = fixture("io", "p2");
+        // A second host claiming no project (no duplicate claim with "a").
+        io.registry = RegistryPlan::prepare("io", &BTreeMap::new(), &BTreeMap::new(), BTreeMap::new()).unwrap();
+        io.original = Snapshot::new();
+        io.writes = Snapshot::new();
+        io.mappings.clear();
+        b.hosts.push(io);
+        let mut entries = BTreeMap::from([("a.beat".into(), json!({"schema":2,"at":100}))]);
+        assert!(verify_deployment(&entries, &b, 100, false, &[]).unwrap_err().contains("io"));
+        verify_deployment(&entries, &b, 100, false, &["io".into()]).unwrap();
+        assert!(verify_deployment(&entries, &b, 100, false, &["nope".into()]).unwrap_err().contains("not in the audited bundle"));
+        entries.insert("io.beat".into(), json!({"schema":2,"at":100}));
+        assert!(verify_deployment(&entries, &b, 100, false, &["io".into()]).unwrap_err().contains("marked retired"));
+    }
+
+    #[test]
+    fn late_host_without_projection_accepts_post_cutover_v2_peers() {
+        // rhea 2026-11-29: io-win, enrolled after the cutover, blocked its rejoin.
+        let b = bundle(fixture("a", "p1"));
+        let mut entries = BTreeMap::from([
+            ("a.beat".into(), json!({"schema":2,"at":100})),
+            ("io-win.beat".into(), json!({"schema":2,"at":100})),
+        ]);
+        check_live(&entries, &b, 100, false, true).unwrap();
+        // A host with a projection keeps the strict inventory bound.
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
+        for beat in [json!({"at":100}), json!({"schema":1,"at":100})] {
+            entries.insert("io-win.beat".into(), beat);
+            assert!(check_live(&entries, &b, 100, false, true).is_err());
+        }
+        entries.insert("io-win.beat".into(), json!({"schema":2,"at":100}));
+        entries.insert("io-win.uac.old".into(), json!({"project":"/old"}));
+        assert!(check_live(&entries, &b, 100, false, true).is_err());
     }
 
     #[test]
@@ -1702,20 +1767,20 @@ mod tests {
             ("a.beat".into(), json!({"schema":2,"at":100})),
             ("io-win.beat".into(), json!({"schema":2,"at":100})),
         ]);
-        assert!(check_live(&entries, &b, 100, false).is_err());
-        verify_deployment(&entries, &b, 100, true).unwrap();
+        assert!(check_live(&entries, &b, 100, false, false).is_err());
+        verify_deployment(&entries, &b, 100, true, &[]).unwrap();
         for beat in [json!({"at":100}), json!({"schema":1,"at":100}), json!({"schema":3,"at":100})] {
             entries.insert("io-win.beat".into(), beat);
-            assert!(check_live(&entries, &b, 100, true).is_err());
+            assert!(check_live(&entries, &b, 100, true, true).is_err());
         }
         entries.insert("io-win.beat".into(), json!({"schema":2,"at":100}));
         for (key, value) in &b.hosts[0].registry.backup {
             entries.insert(key.clone(), value.clone());
-            assert!(check_live(&entries, &b, 100, true).is_err());
+            assert!(check_live(&entries, &b, 100, true, true).is_err());
             entries.remove(key);
         }
         entries.remove("a.beat");
-        assert!(verify_deployment(&entries, &b, 100, true).is_err());
+        assert!(verify_deployment(&entries, &b, 100, true, &[]).is_err());
     }
 
     #[test]
@@ -1798,7 +1863,20 @@ mod tests {
         validate_bundle(&b, &["a".into(), "reader".into()]).unwrap();
         b.hosts[1].registry_reads = saved;
         b.grants.get_mut("reader").unwrap().publish = saved_publish;
+        // The reader's own lanista host record (puck since 2026-11-10) and a
+        // theme read are outside the project cutover.
+        let own = "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.";
+        for ok in [
+            format!("{own}reader.lanista.host"),
+            format!("{own}a.theme"),
+        ] {
+            b.grants.get_mut("reader").unwrap().publish.push(ok.clone());
+            validate_grants(&b).unwrap_or_else(|e| panic!("rejected {ok}: {e}"));
+            b.grants.get_mut("reader").unwrap().publish.pop();
+        }
         for bad in [
+            "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.a.lanista.host",
+            "$JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.reader.lanista.default",
             ">",
             "$JS.API.>",
             "$KV.VEGA_REGISTRY.reader.>",

@@ -17,9 +17,9 @@ unread_mail: relay age, pending without a valid age, unknown without metadata.
 Unknown does not prove an empty inbox. Inspect `vega post log --pane <pane>`
 on the owning host for broker read status without acknowledging mail.
 
-Spawn and adopt default to headed. For unattended sentinels, use
-`vega mux spawn <name> --kind claude --bead <id> --headless` or `vega uac adopt --headless` so questions go to
-the parent. Older children without a valid mode record remain headless.
+Spawn defaults to headless: questions go to the parent. For an interactive sentinel the user works in, use
+`vega mux spawn <name> --headed` (or `--interactive`). Adopt defaults to headed; `vega uac adopt --headless`
+sends the questions to you. Older children without a valid mode record remain headless.
 
 Spawn derives tier from the bead label, then type; differing --tier and flagship
 need --why (a tier:flagship label authorizes flagship). See `vega mux spawn --help`.

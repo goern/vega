@@ -64,6 +64,25 @@ enum Cmd {
         #[arg(long, value_name = "BRANCH", default_value = BRANCH, value_parser = branch_name)]
         from_branch: String,
     },
+    /// Pause a saved machine that is switched off for a while
+    #[command(
+        after_help = "A paused machine stays saved in hc. vega skips it: deploy --all and status, spawns and
+remote reads there fail with machine_paused, the app neither reads it nor starts vegad there.
+Per host: pause it on each host that saved it. The list is ~/.config/vega/paused-machines.
+
+Examples:
+  vega deploy pause io
+  vega deploy unpause io"
+    )]
+    Pause {
+        /// Saved machine label (see `vega deploy`)
+        machine: String,
+    },
+    /// Unpause a paused machine
+    Unpause {
+        /// Paused machine label
+        machine: String,
+    },
 }
 
 const SKILL: &str = include_str!("../SKILL.md");
@@ -130,6 +149,8 @@ fn main() -> ExitCode {
             all,
             from_branch,
         }) => apply(&machines, all, &from_branch),
+        Some(Cmd::Pause { machine }) => pause(&machine, true),
+        Some(Cmd::Unpause { machine }) => pause(&machine, false),
     };
     match result {
         Ok(code) => code,
@@ -150,6 +171,7 @@ struct Machine {
     label: String,
     target: String,
     via: bool,
+    paused: bool,
 }
 
 fn machines() -> Result<Vec<Machine>, Failure> {
@@ -159,11 +181,12 @@ fn machines() -> Result<Vec<Machine>, Failure> {
         .cloned()
         .unwrap_or_default()
         .iter()
-        .filter(|m| m["enabled"].as_bool().unwrap_or(false))
+        .filter(|m| m["enabled"].as_bool().unwrap_or(false) || m["paused"] == true)
         .map(|m| Machine {
             label: m["label"].as_str().unwrap_or("-").into(),
             target: m["target"].as_str().unwrap_or("-").into(),
             via: m["via"].as_bool().unwrap_or(false),
+            paused: m["paused"] == true,
         })
         .collect())
 }
@@ -350,6 +373,14 @@ fn status() -> Result<ExitCode, Failure> {
     }
     println!("machines[{}]{{name,arch,commit,vega,relay}}:", list.len());
     for m in &list {
+        if m.paused {
+            println!(
+                "  {},paused,-,-,vega deploy unpause {}",
+                cell(&m.label),
+                m.label
+            );
+            continue;
+        }
         if m.via {
             println!(
                 "  {},unsupported,-,-,via transport (SSH required)",
@@ -376,6 +407,29 @@ fn status() -> Result<ExitCode, Failure> {
         }
     }
     println!("help: vega deploy apply <machine>   # pull, build, install");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `vega deploy pause|unpause <machine>`: only saved machines can be paused;
+/// any listed name can be unpaused (a machine removed from hc meanwhile).
+fn pause(name: &str, on: bool) -> Result<ExitCode, Failure> {
+    if on && !machines()?.iter().any(|m| m.label == name) {
+        return Err(Failure::new(
+            "usage",
+            format!("unknown machine: {name}"),
+            "see `vega deploy` for the saved machines",
+        ));
+    }
+    let changed =
+        vega_herdr::paused::set(name, on).map_err(|f| Failure::new(&f.code, f.message, &f.hint))?;
+    let state = if on { "paused" } else { "unpaused" };
+    println!(
+        "{state}: {name}{}",
+        if changed { "" } else { " (no change)" }
+    );
+    if on {
+        println!("help: vega deploy unpause {name}   # when it is back");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -437,8 +491,19 @@ fn apply_inner(
             }
         }
     }
+    if let Some(m) = chosen.iter().find(|m| m.paused) {
+        return Err(Failure::new(
+            "machine_paused",
+            format!("machine {} is paused", m.label),
+            format!("vega deploy unpause {} when it is back", m.label),
+        ));
+    }
     if all {
         chosen = list.iter().collect();
+        for m in chosen.iter().filter(|m| m.paused) {
+            eprintln!("warning: skipping {}: paused", m.label);
+        }
+        chosen.retain(|m| !m.paused);
     }
     let selected = chosen.len();
     chosen.retain(|m| {

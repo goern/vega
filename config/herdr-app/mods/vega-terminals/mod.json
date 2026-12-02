@@ -1,0 +1,8 @@
+{
+  "place": "right",
+  "size": 260,
+  "title": "Terminals",
+  "palette": [
+    {"title": "Terminals (all hc sessions)", "command": "mod.open", "args": {"name": "vega-terminals"}, "words": "hc sessions unplaced orphan without space"}
+  ]
+}

@@ -364,6 +364,7 @@ mod grant_tests {
             &[],
             None,
             &[],
+            None,
         );
         let (_server, url) = start(dir.path(), &auth);
         crate::runtime().unwrap().block_on(async {

@@ -3,7 +3,7 @@ name = "bd-shim"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Agent-session shim for bd: derives BEADS_ACTOR per worktree (<host>/<worktree dir>), no-ops bd dolt push/pull in vegad-synced projects, prints sync hints on stderr, then execs the real bd"
+description = "Agent-session shim for bd: derives BEADS_ACTOR per worktree, guards manual Dolt sync, and links bead IDs in terminal output"
 publish = false
 
 [[bin]]
@@ -17,3 +17,4 @@ vega-herdr = { path = "../../crates/vega-herdr" }
 
 tempfile = "3"
 libc = "0.2"
+regex = "1"

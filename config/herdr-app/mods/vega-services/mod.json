@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Vega services" }
+{"place": "none", "title": "Vega services", "link_handlers": [{"kind": "url", "pattern": "(?i)^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])(:[0-9]+)?([/?#]|$)"}]}

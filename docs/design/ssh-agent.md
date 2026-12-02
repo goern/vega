@@ -29,7 +29,11 @@ vega retains and publishes only the number of keys, never those lines.
 
 vegad samples this fixed socket in its existing 60-second macOS keychain loop.
 A three-second `ssh-add -l` deadline distinguishes ready (with count), empty,
-missing socket, unavailable, timeout and unknown. The existing bounded status
+missing socket, unavailable, timeout and unknown. Only hosts with the dotfiles'
+`~/Library/LaunchAgents/local.ssh-agent.plist` (today puck) expect the socket.
+Elsewhere (proteus, ganymede: default agent plus UseKeychain) a missing or
+non-socket path is `unused`: green with an unlocked keychain, no key count and
+no repair hint. A live socket is still reported on any host. The existing bounded status
 relay carries this optional agent object, including from inbox-only hosts.
 Older senders remain readable; older receivers need upgrading to accept the new
 field. The app reads the existing cache every five seconds; it adds no agent

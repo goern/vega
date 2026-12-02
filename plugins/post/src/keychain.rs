@@ -31,11 +31,14 @@ fn probe(program: &Path, keychain: &Path) -> &'static str {
 }
 
 // Never retain fingerprints/comments: only a bounded count enters the registry.
-fn agent_probe(program: &Path, socket: &Path) -> Value {
+// `expected`: the dotfiles' local.ssh-agent LaunchAgent is installed. Without it
+// the host uses the default agent, and no live socket is the normal state.
+fn agent_probe(program: &Path, socket: &Path, expected: bool) -> Value {
     use std::os::unix::fs::FileTypeExt;
     match fs::symlink_metadata(socket) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return json!({"state":"missing"}),
         Ok(m) if m.file_type().is_socket() => (),
+        _ if !expected => return json!({"state":"unused"}),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return json!({"state":"missing"}),
         _ => return json!({"state":"unavailable"}),
     }
     let out = vega_herdr::output_within(
@@ -93,6 +96,9 @@ pub fn spawn() {
             value["agent"] = agent_probe(
                 Path::new("/usr/bin/ssh-add"),
                 &Path::new(&home).join(".ssh/agent.sock"),
+                Path::new(&home)
+                    .join("Library/LaunchAgents/local.ssh-agent.plist")
+                    .exists(),
             );
             if old.as_ref().is_none_or(|o| o["state"] != state) {
                 crate::log(&format!("keychain: {state}"));
@@ -143,6 +149,7 @@ enum AgentState {
     Unavailable,
     Timeout,
     Unknown,
+    Unused,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -394,9 +401,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("agent.sock");
         let program = dir.path().join("ssh-add");
-        assert_eq!(agent_probe(&program, &socket)["state"], "missing");
+        assert_eq!(agent_probe(&program, &socket, true)["state"], "missing");
+        assert_eq!(agent_probe(&program, &socket, false)["state"], "unused");
         fs::write(&socket, "not a socket").unwrap();
-        assert_eq!(agent_probe(&program, &socket)["state"], "unavailable");
+        assert_eq!(agent_probe(&program, &socket, true)["state"], "unavailable");
+        assert_eq!(agent_probe(&program, &socket, false)["state"], "unused");
         fs::remove_file(&socket).unwrap();
         let _listener = UnixListener::bind(&socket).unwrap();
         for (code, output, expected) in [
@@ -415,10 +424,11 @@ mod tests {
         ] {
             fs::write(&program, format!("#!/bin/sh\n[ \"$1\" = -l ] && [ \"$#\" = 1 ] && [ \"$SSH_AUTH_SOCK\" = '{}' ] || exit 99\nprintf '%s' '{}'\nexit {code}\n", socket.display(), output)).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-            assert_eq!(agent_probe(&program, &socket), expected);
+            assert_eq!(agent_probe(&program, &socket, true), expected);
+            assert_eq!(agent_probe(&program, &socket, false), expected);
         }
         fs::write(&program, "#!/bin/sh\nexec /bin/sleep 5\n").unwrap();
-        assert_eq!(agent_probe(&program, &socket)["state"], "timeout");
+        assert_eq!(agent_probe(&program, &socket, true)["state"], "timeout");
     }
 
     #[test]

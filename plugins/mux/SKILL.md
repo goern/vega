@@ -17,8 +17,8 @@ Help: `--help`.
   `answer <target> --option N | --text "…"` answers questions only.
 - `vega mux spawn <name> --kind claude|codex|pi|agy --bead <id> --prompt-file <brief>`
   follows the caller; `--backend herdr|hc` overrides it.
-  Remote headed children get target-folder tabs; headless stays unplaced.
-  `--headless` redirects questions to parent.
+  Remote children get target-folder tabs.
+  Headless by default (questions to parent); `--headed`/`--interactive` keeps them.
   Tier label wins; else decision/research flagship, task/bug/feature/epic balanced, chore budget.
   A differing --tier needs --why; flagship needs --why unless labelled tier:flagship.
   Without --bead choose --tier. Notes record tier/model/reason; the brief names the bead.

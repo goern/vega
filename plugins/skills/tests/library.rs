@@ -35,7 +35,9 @@ impl Env {
             &format!("[ \"$1\" = --skill ] && printf '%s' '{GOOD}'"),
         );
         // Only the tools the plugin needs; never the real vega-* plugins.
-        for tool in ["git", "skills", "node"] {
+        // mise's npm bin shims (aube, since 2026-11) are sh scripts that
+        // resolve their package with readlink and dirname (vega-jdii).
+        for tool in ["git", "skills", "node", "readlink", "dirname"] {
             if let Some(d) = tool_dir_in(tool, host_path) {
                 let mut target = d.join(tool).canonicalize().unwrap();
                 if tool == "node" {

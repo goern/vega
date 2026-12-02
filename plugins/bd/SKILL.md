@@ -8,6 +8,8 @@ description: Provisions a project's beads (bd) database on the configured Dolt r
 Each clone has a local Dolt server. vegad pulls every 60 s and pushes after writes
 to the configured remote. Never run `bd dolt pull` or `bd dolt push`.
 
+Link bead IDs in prose: `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.
+
 ```
 vega bd init                     # provision this project (once per clone)
 vega bd init --database VEGA --prefix vega

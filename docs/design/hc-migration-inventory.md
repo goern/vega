@@ -15,7 +15,7 @@ Tools checked: `hc --help`, `hc <cmd> --help` (all commands), `hc --skill`, `hc 
   Default: a child ends with its parent unless `--outlive-parent`; hc types notes into the parent (blocked, error, exit) unless `--no-notify` or config `notes = false`.
 - `hc ls [--all] [--label]`, `hc get <t>` (JSON: `address, name, status{app,state}, turn, labels, parent, pid, foreground{argv,cwd,pid}, records, first_message, keep, state`).
   No harness session id seen (`records` is keyed by an opaque id such as `tjgs2v9fj`; meaning unknown).
-- `hc read <t> [--lines N]` (text; ANSI format option: none seen), `hc send <t> <text> [--if idle|working] [--force] [--wait]` (always presses Enter; refuses `blocked` unless `--force`; waits ~3 s for a person to pause),
+- `hc read <t> [--lines N]` (text; ANSI format option: none seen), `hc send <t> <text> [--if idle|working] [--force] [--wait]` (always presses Enter; refuses `blocked` unless `--force`; waits ~3 s for a person to pause; Codex on Windows ConPTY can keep a long multiline paste staged and report `started:false`, so `vega mux send` then presses one Enter, vega-rzxt),
   `hc keys <t> <keys...>`, `hc interrupt`, `hc wait <t> [--output X] | --children any|all`, `hc label <t> k=v|k=`, `hc kill`, `hc rm`, `hc keep`, `hc put`.
 - `hc exec [--on m]`, `hc file read|write|edit [--on m]`, `hc machine add|ls|login|update|rename|rm` (`hc machine ls` is empty on proteus today).
 - API (`hc schema`): `terminal.*`, `events.subscribe` (snapshot, then created/lost/restarted/keep/finished/removed/status/turn/title/labels/size/doc; heartbeat 15 s; `missed` + fresh snapshot), `doc.get/doc.set` (versioned opaque JSON per machine, emits `doc` events), `machine.*`, `hello`, `rpc.discover`. No focus event.

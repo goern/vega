@@ -112,7 +112,7 @@ fn hc_spawn_show_send_capture_close_reopen_and_transcript() {
     assert_eq!(p["wait"], false);
     assert_eq!(p["caller"], "t7");
     assert_eq!(p["labels"]["herdr.space"], "s1");
-    assert_eq!(p["labels"]["vega.mode"], "headed");
+    assert_eq!(p["labels"]["vega.mode"], "headless");
     assert_eq!(p["env"]["SPECIAL"], "a b $literal");
     assert_eq!(p["env"]["HERDR_PANE_ID"], "");
     assert_eq!(p["env"]["HERDR_SOCKET_PATH"], "");
@@ -687,7 +687,7 @@ fn remote_hc_spawn_routes_to_machine_without_local_space_label() {
     assert_eq!(run["argv"][0], "codex");
     assert!(run["labels"].get("herdr.space").is_none());
     assert_eq!(run["labels"]["vega.kind"], "codex");
-    assert_eq!(run["labels"]["vega.mode"], "headed");
+    assert_eq!(run["labels"]["vega.mode"], "headless");
     assert_eq!(run["labels"]["vega.role"], "sentinel");
     assert!(out.contains("child remains unplaced"));
     assert!(!f.root().join("renice-calls").exists());
@@ -1156,8 +1156,8 @@ fn remote_spawn_records_are_readable_on_the_pane_host() {
         let f = Fixture::new();
         let remote = mode_remote(&f);
         let mut command = remote_spawn_command(&f);
-        if headless {
-            command.arg("--headless");
+        if !headless {
+            command.arg("--headed");
         }
         success(command.args(["--", "-m", "chosen"]).output().unwrap());
         let state = remote.join(".local/state/vega");
@@ -1467,7 +1467,7 @@ print(json.dumps({'result':result}))
                 &fs::read(remote.join(".local/state/vega/modes/local_w1_p2")).unwrap(),
             )
             .unwrap();
-            assert_eq!(mode["mode"], "headed");
+            assert_eq!(mode["mode"], "headless");
             assert!(!remote
                 .join(".local/state/vega/parents/local_w1_p2")
                 .exists());
@@ -1954,7 +1954,6 @@ fn windows_remote_spawn_preserves_native_argv_env_and_policy_records() {
             .unwrap()
             .iter()
             .any(|v| v.as_str().unwrap().starts_with("SPECIAL=")));
-        assert!(!f.root().join("app-calls").exists());
         assert!(!f.root().join("renice-calls").exists());
     }
 }
@@ -2090,18 +2089,16 @@ fn remote_headed_placement_uses_target_ids_and_background_tabs() {
 }
 
 #[test]
-fn remote_headless_skips_window_and_space_mutations() {
+fn remote_headless_is_placed_like_headed() {
     let f = Fixture::new();
+    fs::write(f.root().join("app-ls.json"), r#"{"spaces":[]}"#).unwrap();
     success(f.cmd().env("TEST_MACHINES", r#"{"machines":[{"name":"remote","host":"remote","id":"id","version":"0.1.19","state":"connected","target":"user@remote","via":false}]}"#)
         .args(["spawn","worker","--kind","codex","--machine","remote","--cwd","/remote/repo","--headless","--","-m","chosen"]).output().unwrap());
     let calls = f.calls();
     let run = &calls.iter().find(|v| v[0] == "run").unwrap()[1];
-    assert!(run["labels"].get("herdr.space").is_none());
-    assert_eq!(run["keep"], false);
-    assert!(!f.root().join("app-calls").exists());
-    assert!(!calls
-        .iter()
-        .any(|v| v.as_array().unwrap().iter().any(|a| a == "herdr-app")));
+    // The mode only decides who answers questions: a headless child gets a tab and is kept.
+    assert!(run["labels"].get("herdr.space").is_some(), "{run}");
+    assert_eq!(run["keep"], true);
 }
 
 #[test]

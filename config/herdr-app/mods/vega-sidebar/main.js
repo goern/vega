@@ -4,6 +4,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, home, appHome, checking, nextCommand } from "herdr";
 import * as fs from "fs/promises";
+import { openProjectWindow, resizeProjectWindow, projectWindowStep, projectWindowSizes } from "./project-window.js";
 
 // --- Render/load diagnostics (vega-0h4c.104) ---
 // herdr-app aborts a render that overruns its budget and shows "This view could
@@ -225,6 +226,12 @@ async function inCheckout(machine, cwd, program, args) {
   return r.code === 0 ? JSON.parse(r.stdout) : r;
 }
 const jsonOf = out => JSON.parse(out.slice(Math.min(...["[", "{"].map(c => out.indexOf(c)).filter(i => i >= 0))));
+async function readBoardJson({ machine, checkout }, args) {
+  if (!checkout) throw new Error("No checkout known for this project.");
+  const r = await inCheckout(machine, checkout, "bd", [...args, "--json"]);
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout || `bd ${args[0]} failed`).trim().split("\n")[0]);
+  return jsonOf(r.stdout);
+}
 const values = input => [...new Set(input.split(",").map(s => s.trim()).filter(Boolean))];
 // An input inside the project window: the window refocuses its own handle on every left press
 // (for Esc), so the press must stop here or the input loses the focus it just took.
@@ -486,6 +493,7 @@ export default class Agents extends View {
         cx.timer.every(1000, cx => { if (this.syncDecisionInputs()) cx.notify(); });
         this.askBusy = new Set(); this.askResults = new Map();
         this.expanded = new Set(); this.readyLimit = 12;
+        this.syncProjectTab(cx);
       }
       return;
     }
@@ -505,6 +513,9 @@ export default class Agents extends View {
     this.migratingPins = new Set();
     cx.timer.every(30000, cx => this.refreshAges(cx));
     try { this.order = JSON.parse(localStorage.getItem("project-order") ?? "[]"); } catch (_) { this.order = []; }
+    // The Services column lists projects in this order too.
+    if (!Array.isArray(this.order)) this.order = [];
+    setShared("vega.project-order", this.order);
     cx.spawn(async (cx) => {
       try {
         const r = await exec("cat", [`${home()}/.config/vega/theme.toml`]);
@@ -647,8 +658,7 @@ export default class Agents extends View {
     cx?.stop_propagation?.();
     if (!project) return;
     const uac = this.projectGroups(visibleTerminals()).uacs.get(project);
-    openOverlay({ kind: "window", key: follow ? "vega-project-follow" : `vega-project-${project}`, width: 640, height: 0.7,
-      mod: "vega-sidebar", props: { projectConfig: project, uac: uac?.address ?? null, tab, follow } });
+    openProjectWindow({ projectConfig: project, uac: uac?.address ?? null, tab, follow });
   }
 
   // Notes the human was shown (vega post notes): this project's, plus project-less ones
@@ -1223,21 +1233,42 @@ export default class Agents extends View {
     return { machine: machine || null, checkout: row?.checkout ?? uac?.cwd ?? null, row };
   }
 
+  syncProjectTab(cx) {
+    const { projectConfig, tab, bead, beadClick, boardSource } = props();
+    const request = JSON.stringify([projectConfig, tab, bead, beadClick, boardSource]);
+    if (request === this.projectTabRequest) return;
+    this.projectTabRequest = request;
+    this.projectTab = tab;
+    const source = JSON.stringify([projectConfig, boardSource]);
+    if (source !== this.boardSourceKey) {
+      this.boardSourceKey = source;
+      this.board = this.boardSig = this.readingBoard = undefined;
+    }
+    const linked = this.linkedBead = bead ? { id: bead } : null;
+    if (linked) cx.spawn(cx => this.readLinkedBead(linked, boardSource ?? this.badgeRow(), cx));
+    if (this.currentTab() === "board") cx.spawn(cx => this.readBoard(cx));
+  }
+
+  async readLinkedBead(linked, source, cx) {
+    try {
+      const beads = await readBoardJson(source, ["show", linked.id, "--readonly"]);
+      linked.data = beads.find(bead => bead.id === linked.id);
+      if (!linked.data) throw new Error("Issue not found");
+    } catch (e) { linked.error = String(e.message ?? e); }
+    if (this.linkedBead === linked) cx.notify();
+  }
+
   async readBoard(cx) {
     if (this.readingBoard) return;
-    const { machine, checkout } = this.badgeRow();
-    this.readingBoard = true;
-    const bd = async args => {
-      const r = await inCheckout(machine, checkout, "bd", [...args, "--json"]);
-      if (r.code !== 0) throw new Error((r.stderr || r.stdout || `bd ${args[0]} failed`).trim().split("\n")[0]);
-      return jsonOf(r.stdout);
-    };
+    const request = this.readingBoard = {};
+    const source = props()?.boardSource ?? this.badgeRow();
+    const bd = args => readBoardJson(source, args);
     let board;
     try {
-      if (!checkout) throw new Error("No checkout known for this project.");
       const [progress, ready, blocked] = await Promise.all([bd(["list", "--status", "in_progress"]), bd(["ready", "--limit", "50"]), bd(["blocked"])]);
       board = { progress, ready, blocked };
     } catch (e) { board = String(e.message ?? e); }
+    if (this.readingBoard !== request) return;
     this.readingBoard = false;
     const sig = JSON.stringify(board);
     if (sig !== this.boardSig) { this.boardSig = sig; this.board = board; cx.notify(); }
@@ -1245,32 +1276,52 @@ export default class Agents extends View {
 
   boardTab(t) {
     const section = (label, n) => h_flex().gap(8).items_center().pt(4)
-      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()} ${n}`))
+      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(`${label.toUpperCase()}${n === undefined ? "" : ` ${n}`}`))
       .child(div().flex_1().h(1).bg(t.border));
-    if (this.board === undefined) return div().text_color(t.dim).child("Reading beads…");
-    if (typeof this.board === "string") return v_flex().items_center().gap(6).py(12)
-      .child(div().child("Beads unavailable")).child(div().text_size(11).text_color(t.dim).child(this.board.slice(0, 160)))
-      .child(div().id("board-retry").px(10).py(4).rounded(6).cursor_pointer().bg(t.raised)
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { this.boardSig = null; cx.spawn(cx => this.readBoard(cx)); }).child("Retry"));
-    const bead = (b, extra, color) => {
-      const open = this.expanded.has(b.id);
-      return v_flex().id(`bead-${b.id}`).px(8).py(4).rounded(6).cursor_pointer().when(open, el => el.bg(t.surface))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => { open ? this.expanded.delete(b.id) : this.expanded.add(b.id); cx.notify(); })
+    const linked = this.linkedBead;
+    // Keep bd's line breaks (blank lines collapse to one); cap very long descriptions.
+    const paragraphs = (text, max) => {
+      const value = text ?? "";
+      return (value.length > max ? `${value.slice(0, max)}…` : value).split(/\r?\n/)
+        .filter((line, i, all) => line.trim() || (i > 0 && all[i - 1].trim()));
+    };
+    const bead = (b, extra, color, pinned = false) => {
+      const open = pinned || this.expanded.has(b.id);
+      const highlighted = !pinned && linked?.id === b.id;
+      return v_flex().id(`${pinned ? "linked-bead" : "bead"}-${b.id}`).px(8).py(4).rounded(6)
+        .when(open || highlighted, el => el.bg(highlighted ? t.raised : t.surface))
+        .when(!pinned, el => el.cursor_pointer().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { open ? this.expanded.delete(b.id) : this.expanded.add(b.id); cx.notify(); }))
         .child(h_flex().gap(8).items_center()
           .child(div().w(8).h(8).rounded(4).flex_none().bg(color))
           .child(div().w(22).flex_none().text_color(t.dim).child(`P${b.priority ?? "?"}`))
-          .child(div().w(110).flex_none().text_color(t.dim).whitespace_nowrap().child(b.id))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().child(b.title ?? ""))
-          .when(Boolean(extra), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(extra))))
+          .child(div().w(110).flex_none().text_color(highlighted ? t.accent : t.dim).whitespace_nowrap().child(b.id))
+          // Collapsed: one truncated line; open: the full title wraps.
+          .child(div().flex_1().min_w(0).when(!open, el => el.truncate()).child(b.title ?? ""))
+          .when(Boolean(extra), el => el.child(div().flex_none().max_w(160).truncate().text_size(11).text_color(t.dim).tooltip(extra).child(extra))))
         .when(open, el => el.child(v_flex().gap(4).pt(6).pl(16).text_size(11.5)
-          .child(div().text_color(t.foreground).child((b.description ?? "").slice(0, 600)))
-          .when(Boolean(b.acceptance_criteria), el => el.child(div().text_color(t.dim).child(`Done when: ${b.acceptance_criteria.slice(0, 300)}`)))));
+          .children(paragraphs(b.description, 4000).map(line => div().text_color(t.foreground).child(line)))
+          .when(Boolean(b.acceptance_criteria), el => el.child(div().text_color(t.dim)
+            .child(`Done when: ${b.acceptance_criteria.replace(/^\s*done when:\s*/i, "").slice(0, 1000)}`)))));
     };
+    const body = v_flex().id("board-body").gap(4);
+    if (linked) {
+      const dismiss = div().id("clear-linked-bead").px(6).rounded(4).cursor_pointer().text_color(t.dim).tooltip("Clear linked bead")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { this.linkedBead = null; cx.notify(); }).child("✕");
+      body.child(section("Linked").child(dismiss))
+        .child(linked.data ? bead(linked.data, linked.data.status, t[linked.data.status] ?? t.dim, true)
+          : div().px(8).text_color(t.dim).child(linked.error ? `${linked.id} · ${linked.error.slice(0, 160)}` : `Reading ${linked.id}…`));
+    }
+    if (this.board === undefined) return body.child(div().text_color(t.dim).child("Reading beads…"));
+    if (typeof this.board === "string") return body.child(v_flex().items_center().gap(6).py(12)
+      .child(div().child("Beads unavailable")).child(div().text_size(11).text_color(t.dim).child(this.board.slice(0, 160)))
+      .child(div().id("board-retry").px(10).py(4).rounded(6).cursor_pointer().bg(t.raised)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { this.boardSig = null; cx.spawn(cx => this.readBoard(cx)); }).child("Retry")));
     const { progress = [], ready = [], blocked = [] } = this.board;
     const shown = ready.slice(0, this.readyLimit);
-    return v_flex().id("board-body").gap(4)
+    return body
       .child(section("In progress", progress.length))
       .children(progress.length ? progress.map(b => bead(b, (b.assignee ?? "").split(".").pop(), t.working)) : [div().px(8).text_size(11).text_color(t.dim).child("Nothing in progress.")])
       .child(section("Ready", ready.length))
@@ -1422,8 +1473,28 @@ export default class Agents extends View {
     this.openProject(project, null, tab, !props().follow);
   }
 
+  resizeProject(delta) {
+    const { overlay, ...project } = props();
+    resizeProjectWindow({ ...project, tab: this.currentTab(), bead: this.linkedBead?.id ?? null }, delta);
+  }
+
+  titleIcon(t, id, icon, tip, action, color = null, disabled = false) {
+    return div().id(id).flex_none().p(3).rounded(4).text_color(color ?? t.dim)
+      .when(disabled, el => el.opacity(0.35))
+      .when(!disabled, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(color ?? t.foreground)))
+      .tooltip(tip)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); if (!disabled) action(); })
+      .child(svg(icon).size(14));
+  }
+
   projectOverlay(t) {
-    const tab = PROJECT_TABS.find(tab => tab.id === (this.projectTab ?? props()?.tab)) ?? PROJECT_TABS[0];
+    const step = projectWindowStep(props().projectWindowSize), sizes = projectWindowSizes(), last = sizes.length - 1;
+    const sizeTip = delta => {
+      const next = sizes[step + delta];
+      return next ? `${delta > 0 ? "Larger" : "Smaller"}: ${next} (now ${sizes[step]})` : `Already ${sizes[step]}`;
+    };
+    const tab = PROJECT_TABS.find(tab => tab.id === this.currentTab()) ?? PROJECT_TABS[0];
     const uac = visibleTerminals().find(x => x.address === props().uac);
     const name = this.preferences?.projects?.[props().projectConfig]?.name || uac?.labels?.["vega.project"] || props().projectConfig.split("/").pop();
     const stop = el => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
@@ -1435,13 +1506,16 @@ export default class Agents extends View {
       .child(h_flex().id("project-titlebar").gap(8).items_center().h(26).px(6).rounded(6).bg(t.surface)
         .child(div().text_color(t.dim).child("⠿"))
         .child(div().font_semibold().child(name))
-        .child(div().text_size(11).text_color(t.dim).truncate().child(props().projectConfig))
+        .child(div().min_w(0).text_size(11).text_color(t.dim).truncate().child(props().projectConfig))
         .child(div().flex_1())
-        .child(stop(div().id("project-pin").px(6).py(2).rounded(4).cursor_pointer().bg(t.raised)
-          .tooltip(props().follow ? "Following the focused project: click to pin this one" : "Pinned to this project: click to follow the focus")
-          .on_click(() => this.togglePin()).child(props().follow ? "↺ follow" : "📌 pinned")))
-        .child(stop(div().id("close-project").px(6).py(2).rounded(4).cursor_pointer()
-          .tooltip("Close (Esc)").on_click(() => closeOverlay(props().overlay)).child("✕"))))
+        // Icon buttons styled like the built-in pane header (mods/pane: p 3, rounded 4, 14px icons).
+        .child(h_flex().gap(2).items_center()
+          .child(this.titleIcon(t, "project-shrink", "mods/pane/unzoom.svg", sizeTip(-1), () => this.resizeProject(-1), null, step === 0))
+          .child(this.titleIcon(t, "project-grow", "mods/pane/zoom.svg", sizeTip(1), () => this.resizeProject(1), null, step === last))
+          .child(this.titleIcon(t, "project-pin", props().follow ? "mods/workspace-chrome/pin-off.svg" : "mods/workspace-chrome/pin.svg",
+            props().follow ? "Following the focused project: click to pin this one" : "Pinned to this project: click to follow the focus",
+            () => this.togglePin(), props().follow ? null : t.accent))
+          .child(this.titleIcon(t, "close-project", "mods/pane/close.svg", "Close (Esc)", () => closeOverlay(props().overlay)))))
       .child(h_flex().gap(8).children(PROJECT_TABS.map(item => div().id(`project-tab-${item.id}`)
         .px(8).py(5).rounded(6).cursor_pointer().when(item.id === tab.id, el => el.bg(t.raised))
         .on_click((_e, cx) => { this.projectTab = item.id; if (item.id === "models") cx.spawn(cx => this.readModels(cx)); if (item.id === "board") cx.spawn(cx => this.readBoard(cx)); if (item.id === "notes") cx.spawn(cx => this.readNotes(cx)); cx.notify(); })
@@ -1727,9 +1801,7 @@ export default class Agents extends View {
   // but only into a project with a UAC (the signal behind the "no UAC" marker, vega-0h4c.79).
   foreignChild(k) {
     const own = k.labels?.["vega.project-id"], parent = this.projectLabelOf(k.parent);
-    // A group UAC's sentinel on a member project is its own branch, not foreign.
-    return Boolean(own && parent && own !== parent && this.projectUacs?.has(own)
-      && this.projectUacs.get(own)?.address !== k.parent);
+    return Boolean(own && parent && own !== parent && this.projectUacs?.has(own));
   }
 
   // Live tree-eligible children by parent, so tree() walks subtrees without
@@ -1972,7 +2044,9 @@ export default class Agents extends View {
         .when(this.isPinned(a.address), el => el.child(pinnedAgentIcon(t)))
         .when(uac, el => el.child(div().flex_none().font_semibold().text_color(C.uac).child(l["vega.uac"] || "u▲c")))
         .child(div().flex_none().text_color(color).child(glyph))
-        .when(!depth && this.foreignChild(this.vegaTerminals.get(a.address) ?? {}), el => el.child(div().flex_none().text_size(11).text_color(t.dim)
+        // A group UAC's sentinel on a member project sits under that member's header: no ↑ for its own UAC.
+        .when(!depth && this.foreignChild(this.vegaTerminals.get(a.address) ?? {})
+          && this.projectUacs?.get(this.vegaTerminals.get(a.address).labels?.["vega.project-id"])?.address !== this.vegaTerminals.get(a.address).parent, el => el.child(div().flex_none().text_size(11).text_color(t.dim)
           .tooltip(`Spawned by ${this.vegaTerminals.get(a.address).parent}`).child(`↑ ${this.vegaTerminals.get(a.address).parent.split("/").at(-1)}`)))
         .when(Boolean(name), el => el.child(div().min_w(0).flex_shrink_1().truncate().text_color(a.status === "idle" ? t.muted : t.foreground).child(name)))
         .child(tokens(a.address, uac))
@@ -2169,6 +2243,7 @@ export default class Agents extends View {
     const selected = new Set(projects);
     this.order = all.map(p => selected.has(p) ? visible.shift() : p);
     try { localStorage.setItem("project-order", JSON.stringify(this.order)); } catch (_) {}
+    setShared("vega.project-order", this.order);
   }
 
   // Colours from ~/.config/vega/theme.toml [symbols.colors] and [symbols.host_colors], else
@@ -2523,7 +2598,10 @@ export default class Agents extends View {
     if (props()?.switcher) return this.switcher(t);
     if (props()?.attentionProject) return this.attentionPopover(t);
     if (props()?.globalConfig) return this.settingsOverlay(t);
-    if (props()?.projectConfig) return this.projectOverlay(t);
+    if (props()?.projectConfig) {
+      this.syncProjectTab(cx);
+      return this.projectOverlay(t);
+    }
     if (props()?.viewMenu) return this.viewMenu(t);
     if (props()?.spaceMenu) return this.spaceMenu(t);
     if (props()?.agentMenu) return this.agentMenu(t);

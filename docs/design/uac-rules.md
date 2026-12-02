@@ -32,7 +32,7 @@ description: Generic coordinator rules for VEGA in uac mode, on briefing sentine
 - Repeated special cases of one root problem show a design gap: stop the exceptions, park the
   work (neutral commit, handoff note), record a design item, plan it with the Slayer.
 - A pane is not the inbox: the Slayer may never see it.
-- Spawn/adopt: headed (dialogs stay) unless `adopt --headless` or `spawn --headless`.
+- Spawn headless; interactive sentinel asked for: `--headed`. Adopt headed unless `--headless`.
   Flip: `vega mux mode`.
 - Never let a sentinel raise timeouts, weaken or delete assertions, or change CI resources to get a
   gate green. No synthetic load on shared hosts. Never print secrets or env files.

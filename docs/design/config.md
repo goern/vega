@@ -37,11 +37,12 @@ select units on the command line; `hooks` and `instructions` are groups. Sources
 | `claude.hooks` | `~/.local/share/vega/claude-marketplace/`, Claude plugin registration, legacy settings hooks | whole plugin files; CLI install/enable; remove only legacy vega commands after verification | code (plugins/config) |
 | `codex.hooks` | `~/.codex/hooks.json` | key-merge: ask-parent and dcg `PreToolUse` entries | code, `dcg/hook.json` |
 | `pi.prefix` | `~/.pi/agent/settings.json` | key-merge: the activation line in `shellCommandPrefix` | code |
+| `hc.config` | `$XDG_CONFIG_HOME/herdr-core/config.toml` | key-merge: `draft_wait = 0`. hc's key-count draft gate held sends on stale counts (Esc-cleared input, dialog answers; every arrow or scroll key restarts its 60 s); `vega post` and `vega mux send` check the visible input line instead. hc keeps its 3 s quiet pause | code |
 | `skills` | `~/.agents/skills/<n>`, `~/.claude/skills/<n>` | the skills library; `vega skills lib sync` | `~/.config/vega/skills-global`, the library clone |
 | `herdr-app.keys` | `~/.config/herdr-app/keys.json` | whole file; actions checked against `herdr-app commands` | `herdr-app/keys.json` |
 | `herdr-app.settings` | `~/.config/herdr-app/settings.json` | seeded keys (the app's Settings screen writes the file too) | `herdr-app/settings.json` |
 | `herdr-app.themes` | `~/.config/herdr-app/themes/<name>.json` | whole file each; other themes untouched | `herdr-app/themes/` |
-| `herdr-app.mods` | `~/.config/herdr-app/mods/vega/` | whole folder, staged `herdr-app check` required | `herdr-app/mods/vega/{main.js,mod.json,lock.svg}` |
+| `herdr-app.mods` | `~/.config/herdr-app/mods/vega/` | whole folder, staged `herdr-app check` required | `herdr-app/mods/vega/{main.js,mod.json,lock.svg}` and `herdr-app/mods/vega-sidebar/project-window.js` |
 | `herdr-app.layouts` | `~/.config/herdr-app/layouts/vega.json` | whole file; first apply selects it through the app | `herdr-app/layouts/vega.json` |
 | `agentsview` | `LOCAL-SETUP.md` in `~/.claude/skills/agentsview-finding-history/` and `~/.agents/skills/agentsview-finding-history/` | whole file each, only where agentsview generated the skill (`SKILL.md` exists) | `agentsview/LOCAL-SETUP.md` |
 

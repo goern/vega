@@ -134,6 +134,14 @@ pub fn hc_on(
     args: &[&str],
     timeout: Option<Duration>,
 ) -> Result<Value, Failure> {
+    // A target machine, or a terminal address on one (`io/t5`), must not be paused.
+    let addressed = args.get(1).and_then(|a| a.split_once('/')).map(|(m, _)| m);
+    for m in target
+        .into_iter()
+        .chain(addressed.filter(|m| !m.is_empty() && !m.starts_with('-')))
+    {
+        crate::paused::check(m)?;
+    }
     let usage = || {
         Failure::new(
             "usage",
@@ -276,7 +284,11 @@ pub fn machines() -> Result<Value, Failure> {
     if rows.is_empty() {
         return crate::herdr_local(&["machine", "list", "--json"]);
     }
-    Ok(Value::Array(rows.iter().map(|m| serde_json::json!({"label":m["name"],"target":m["target"],"host":m["host"],"enabled":true,"via":m["via"],"backend":"hc"})).collect()))
+    let paused = crate::paused::list();
+    Ok(Value::Array(rows.iter().map(|m| {
+        let off = m["name"].as_str().is_some_and(|n| paused.iter().any(|p| p == n));
+        serde_json::json!({"label":m["name"],"target":m["target"],"host":m["host"],"enabled":!off,"paused":off,"via":m["via"],"backend":"hc"})
+    }).collect()))
 }
 
 /// A corp/inbox-only host must never acquire command access to a private host.

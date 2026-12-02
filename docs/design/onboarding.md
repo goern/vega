@@ -107,11 +107,14 @@ when a configured registry cannot verify it (an inbox-only host skips the check)
 `host: io`; hc machine names must also be `io`. Reinstall preserves the pin unless
 the installing shell explicitly overrides `VEGA_POST_HOST`.
 
-For remote inbox cards, install Python 3 on both machines and apply the updated
-herdr-app mods on the app host. Existing connected hc machines supply their badge
-files automatically. Answers and dismissals use that host's recorded checkout and
-CLI versions; no additional registry grants are needed. Verify a remote decision
-and answer after deployment. Keep machine names equal to vega registry host names.
+For remote inbox cards, update vegad on sources and viewers and apply the updated
+herdr-app mods on the app host, where Python 3 reads the local badge cache.
+Connected private machines publish badge rows through the registry. Inbox-only
+machines relay counts and waiting details through their private control host with
+an explicit `--cmd-grant <sender>=vega.cmd.<control>.badges.<sender>`
+(see [vegad badges](vegad.md#badges)). Answers and dismissals use the source
+host's checkout and CLI. Verify a private host's decision and answer after
+deployment. Keep machine names equal to vega registry host names.
 
 ### Degrading cleanly
 

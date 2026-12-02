@@ -131,7 +131,7 @@ enum Cmd {
     },
     /// Send a message to another agent; it arrives as a new prompt with a reply footer
     #[command(
-        after_help = "hc machine names must equal registry hosts. Qualified mail (machine/t7) is checked in the registry before sending; unknown hosts fail. Diagnose with vega config infra --fleet.\n\nExamples:\n  vega mux send w3V:p2 \"ping\"\n  vega mux send reviewer \"Review done? Reply with a 1-line status.\"\n  vega mux send rev --file /tmp/review-notes.md\n  printf '%s' \"$msg\" | vega mux send rev -"
+        after_help = "hc targets: an unsent draft in the input box holds the send up to 60 s (VEGA_MUX_DRAFT_WAIT_MS), then fails with draft_pending; vega post send queues instead.\n\nhc machine names must equal registry hosts. Qualified mail (machine/t7) is checked in the registry before sending; unknown hosts fail. Diagnose with vega config infra --fleet.\n\nExamples:\n  vega mux send w3V:p2 \"ping\"\n  vega mux send reviewer \"Review done? Reply with a 1-line status.\"\n  vega mux send rev --file /tmp/review-notes.md\n  printf '%s' \"$msg\" | vega mux send rev -"
     )]
     Send {
         /// Target agent: pane id (e.g. w3V:p2) or unique herdr agent name
@@ -183,7 +183,7 @@ enum Cmd {
     },
     /// Show or set who answers a child's questions: headless (its parent) or headed (the user)
     #[command(
-        after_help = "Spawn and adopt default to headed: the user answers questions in the pane.\nWith --headless, the ask-parent hook denies in-pane questions\n(AskUserQuestion, request_user_input, request_user_input_async) and names the\ncommand to ask the parent; a headed codex async question mails the parent a copy.\nChildren without a valid mode record stay headless for compatibility.\nHeaded asking, silent and input do not wake the parent; exited, failure,\nquota, completed and decided still do. Without a mode: print the current one.\n\nExamples:\n  vega mux mode w55:p1 headed\n  vega mux mode fix headless\n  vega mux mode fix"
+        after_help = "Spawn defaults to headless (spawn --headed or --interactive: headed); adopt\ndefaults to headed (adopt --headless: headless). Headless: the ask-parent hook denies in-pane questions\n(AskUserQuestion, request_user_input, request_user_input_async) and names the\ncommand to ask the parent; a headed codex async question mails the parent a copy.\nChildren without a valid mode record stay headless for compatibility.\nHeaded asking, silent and input do not wake the parent; exited, failure,\nquota, completed and decided still do. Without a mode: print the current one.\n\nExamples:\n  vega mux mode w55:p1 headed\n  vega mux mode fix headless\n  vega mux mode fix"
     )]
     Mode {
         /// Target agent: pane id (e.g. w3V:p2) or unique herdr agent name
@@ -248,7 +248,7 @@ enum Cmd {
         #[arg(long)]
         why: Option<Box<str>>,
         /// Deliver the saved brief of a spawn that stopped at a dialog, once the user answered it
-        #[arg(long, value_name = "PANE", conflicts_with_all = ["name", "kind", "tier", "bead", "why", "cwd", "at", "prompt", "prompt_file", "worktree", "env", "no_parent", "headless", "args"])]
+        #[arg(long, value_name = "PANE", conflicts_with_all = ["name", "kind", "tier", "bead", "why", "cwd", "at", "prompt", "prompt_file", "worktree", "env", "no_parent", "headless", "headed", "args"])]
         resume: Option<String>,
         /// Working directory of the new agent [default: current directory]
         #[arg(long)]
@@ -274,9 +274,12 @@ enum Cmd {
         /// Record no parent: the brief gets no done-report footer, and vegad and vega uac do not track the agent (one that reports by its own command, e.g. a gate reviewer)
         #[arg(long)]
         no_parent: bool,
-        /// Redirect in-pane questions to the parent [default: headed, the user answers]
-        #[arg(long)]
+        /// Questions go to the parent (the default); kept for older briefs
+        #[arg(long, conflicts_with = "headed")]
         headless: bool,
+        /// Interactive sentinel: the user answers its questions in the pane
+        #[arg(long, visible_alias = "interactive")]
+        headed: bool,
         /// Extra agent args, appended after the defaults
         #[arg(last = true)]
         args: Vec<String>,
@@ -526,7 +529,8 @@ fn main() -> ExitCode {
             base,
             env,
             no_parent,
-            headless,
+            headed,
+            headless: _,
             args,
             resume,
         }) => match resume {
@@ -557,7 +561,7 @@ fn main() -> ExitCode {
                     p.as_deref(),
                     &env,
                     no_parent,
-                    spawn_mode(headless),
+                    spawn_mode(headed),
                     &args,
                     &policy,
                 )
@@ -1600,11 +1604,12 @@ fn close_failed_spawn(pane: &str, close: impl FnOnce() -> Result<Value, Failure>
     true
 }
 
-fn spawn_mode(headless: bool) -> Mode {
-    if headless {
-        Mode::Headless
-    } else {
+/// Spawned agents are sentinels: headless unless asked for an interactive one.
+fn spawn_mode(headed: bool) -> Mode {
+    if headed {
         Mode::Headed
+    } else {
+        Mode::Headless
     }
 }
 
@@ -3402,7 +3407,7 @@ printf '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":4242}}}\n'"#,
     }
 
     #[test]
-    fn spawn_records_headed_by_default_and_headless_on_request() {
+    fn spawn_records_headless_by_default_and_headed_on_request() {
         // Isolate state in a subprocess so parallel tests keep their own env.
         if env::var_os("VEGA_MUX_MODE_TEST").is_none() {
             let dir = env::temp_dir().join(format!("vega-mux-mode-{}", std::process::id()));
@@ -3410,7 +3415,7 @@ printf '{"result":{"process_info":{"pane_id":"w1:p2","shell_pid":4242}}}\n'"#,
             let output = Command::new(env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "tests::spawn_records_headed_by_default_and_headless_on_request",
+                    "tests::spawn_records_headless_by_default_and_headed_on_request",
                     "--nocapture",
                 ])
                 .env("VEGA_MUX_MODE_TEST", "1")
@@ -3456,16 +3461,21 @@ esac
         env::set_var("VEGA_MUX_TEST_PID", std::process::id().to_string());
         let prompt_file = test_dir.join("prompt");
         env::set_var("VEGA_MUX_TEST_PROMPT", &prompt_file);
-        for (flags, expected) in [(vec![], Mode::Headed), (vec!["--headless"], Mode::Headless)] {
+        for (flags, expected) in [
+            (vec![], Mode::Headless),
+            (vec!["--headless"], Mode::Headless),
+            (vec!["--headed"], Mode::Headed),
+            (vec!["--interactive"], Mode::Headed),
+        ] {
             let mut args = vec!["vega-mux", "spawn", "fix", "--kind", "codex"];
             args.extend(flags);
             let cli = Cli::try_parse_from(args).unwrap();
-            let Some(Cmd::Spawn { headless, .. }) = cli.cmd else {
+            let Some(Cmd::Spawn { headed, .. }) = cli.cmd else {
                 panic!("not spawn")
             };
             // Exercise the actual startup boundary. A startup dialog must see
             // the record already, and failing startup must not discard it.
-            let result = start_spawn(&pane, "fix", spawn_mode(headless), || {
+            let result = start_spawn(&pane, "fix", spawn_mode(headed), || {
                 assert_eq!(mode_of(None, &pane, "fix"), expected);
                 Err(Failure::new("trust_required", "dialog", "answer in pane"))
             });
@@ -3587,6 +3597,8 @@ esac
         assert!(parse(&["spawn", "a", "--kind", "codex", "--no-parent"]).is_ok());
         assert!(parse(&["spawn", "--resume", "w1:p2", "--no-parent"]).is_err());
         assert!(parse(&["spawn", "--resume", "w1:p2", "--headless"]).is_err());
+        assert!(parse(&["spawn", "--resume", "w1:p2", "--headed"]).is_err());
+        assert!(parse(&["spawn", "a", "--kind", "codex", "--headed", "--headless"]).is_err());
         assert!(parse(&["spawn", "a"]).is_err());
         assert!(parse(&["send", "a", "--file", "f"]).is_ok());
         assert!(parse(&["send", "a", "x", "--file", "f"]).is_err());

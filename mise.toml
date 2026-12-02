@@ -16,6 +16,10 @@ run = "cargo build --workspace --release"
 
 [tasks.check]
 description = "Format check, lint and test"
+# Tests run with a temporary HOME. A mise shim on PATH (python3 after another
+# project installed Python) then fails on untrusted configs: mise already put
+# the task's tools on PATH, so the shims stay out.
+env = { PATH = "{{ env.PATH | replace(from='/mise/shims', to='/mise/shims-off-in-check') }}" }
 run = [
   "cargo fmt --all --check",
   # Catch socket client feature assumptions hidden by workspace feature unification.

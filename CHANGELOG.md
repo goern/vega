@@ -5,7 +5,7 @@ notable commands. `vega onboard` shows the blocks newer than the one this host s
 [docs/design/onboarding.md](docs/design/onboarding.md). Newest block first; never edit a block that is on
 main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `feature`.
 
-## 293 · 2026-11-28
+## 309 · 2026-12-02
 
 - feature: `vega <plugin>` and `vega mux spawn` give `bd` and spawned agents the project's dolt server
   variables (`BEADS_DOLT_AUTO_START`, `_SERVER_HOST`, `_SERVER_PORT`, `_SERVER_USER`, `_SHARED_SERVER`), read
@@ -21,7 +21,7 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
   Agents keep their spawn-time values: an hc spawn record and a resumed agent do not follow later edits of
   `mise.local.toml`.
 
-## 292 · 2026-11-28
+## 308 · 2026-12-02
 
 - feature: vegad ends hung gate reviews itself: every minute it kills a reviewer that exited or ran past
   the gate's `timeout`, closes its beads `abandoned` with the reason and mails the author once, without
@@ -29,7 +29,7 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
   (Dolt server down) no longer drops the review's state with its beads still `running`: the state stays
   until every bead is closed and the sweep retries.
 
-## 291 · 2026-11-28
+## 307 · 2026-12-02
 
 - feature: `vega gate` takes the author kind from `Assisted-by: <kind>:<model>` trailers and enforces
   them on a push's own commits: a bare `Assisted-by: claude` there refuses the push until it is reworded
@@ -40,6 +40,72 @@ main, add a new one. Entry kinds: `required`, `optional`, `unit`, `migration`, `
 - feature: a `bd create` that times out after writing its gate bead no longer leaves a `running` bead
   without a reviewer ("review running elsewhere" until the timeout): the gate adopts the bead, and a
   leftover local one without reviewer state is abandoned after 5 minutes.
+## 306 · 2026-12-02
+
+- feature: The herdr-app keychain lock no longer warns about `~/.ssh/agent.sock` on Macs without the dotfiles' `local.ssh-agent` LaunchAgent (default agent plus UseKeychain): it shows green with an unlocked keychain. Upgrade the receiving hosts before inbox-only hosts such as puck, then run `vega config apply herdr-app`.
+
+## 305 · 2026-12-01
+
+- feature: `vega post auth-config --backup-user U...` renders the preparation-only orrery JetStream
+  backup grant. It allows stream discovery, snapshots and message reads for `VEGA_HISTORY`,
+  `KV_VEGA_REGISTRY`, `OBJ_VEGA_LANISTA` and the seven approved `VEGA_INBOX_<host>` archives.
+  Activation requires a separate decision.
+
+## 304 · 2026-12-01
+
+- feature: UAC projects show and relay notes and waiting badges without Vega Beads provisioning. If the checkout has a `.beads` directory and vegad can run `bd` from its PATH, the badges also include open decisions.
+
+## 303 · 2026-11-30
+
+- feature: The herdr-app project window can cycle through Normal, Wide, and Near full sizes from its title bar. The active tab and linked bead stay selected, and the footer, sidebar, and bead links reuse your size preference. Apply the updated mods with `vega config apply herdr-app`.
+
+## 302 · 2026-11-30
+
+- feature: Ctrl/Cmd-click a bead link in herdr-app to open the project's Board and pin the expanded bead, including closed beads. Links reuse the project window, and the × beside Linked clears the pin.
+
+## 301 · 2026-11-30
+
+- feature: Ctrl/Cmd-click a bead ID in human-facing Markdown or interactive `bd` output in herdr-app. The Vega layout opens a read-only bead viewer in the clicked project's checkout or a registered checkout with that Beads prefix.
+
+## 300 · 2026-11-30
+
+- required: Update vegad on badge sources and viewers along with the herdr-app Vega mod. The status mod reads the local registry cache for remote project badges and no longer runs remote Python badge polls. Inbox-only puck can relay counts and waiting panes through its private control host after the approved titan auth-config update (`--cmd-grant puck=vega.cmd.proteus.badges.puck`). Its decision cards stay on puck.
+
+## 299 · 2026-11-30
+
+- feature: `vega post identity verify --retired <host>` skips a planned host that is switched off for good (io, the WSL on io-win, off since 2026-11-27) and names it in the output. It fails if that host publishes a fresh beat after all.
+
+## 298 · 2026-11-30
+
+- required: Update every machine that runs herdr-app with the vega layout (`scripts/install-cli.sh`, then `vega config apply`). The status line no longer starts `python3` on Windows machines (io-win) for badges, and the Services scan skips them. There `python3` is often the Microsoft Store alias, and each start leaked a kernel scheduling group: after ~50 h, every CPU stalled 2–3 ms every 594 ms (io-win VR stutter). Windows machines are recognised by the badge reader's `os.name` or by the vegad starter's marker, and remembered.
+
+## 297 · 2026-11-30
+
+- feature: Services rows say what a port is for, read from the process command line: `SQL · beads <project>` (dolt sql-server), `CDP · profile …` (browser debugging port), `SOCKS · via <host>` (ssh -D), `Forward` (ssh -L), `HTTP` and script names. A click opens web pages in the browser, `mysql://`/`postgres://`/`redis://` in the macOS app registered for the scheme (else it copies, with a hint), and brings a local app (CDP browser) forward.
+
+## 296 · 2026-11-30
+
+- feature: New herdr-app mod `vega-terminals` (config/herdr-app/mods/vega-terminals) lists all hc terminals, including those without a space, with Peek and Open tab. Not deployed by `vega config`; copy it into `~/.config/herdr-app/mods/vega-terminals` on a machine with the stock layout (installed on io-win). Open it with Ctrl+Shift+P → "Terminals (all hc sessions)".
+
+## 295 · 2026-11-30
+
+- feature: Services is now its own always-open column on the right (like the sidebar on the left). It lists every project; the focused project and space are expanded and highlighted, others are collapsed. The Services button in the tab bar hides or shows the column. `herdr-app.layouts` no longer rejects the layout when a machine is offline (`cannot reach`).
+
+## 294 · 2026-11-30
+
+- feature: The Services panel shows one line per service (status dot, name :port, Forward/Stop); details are in the tooltip. Project · space groups show a count and collapse on click. Clicked-link forwards sit under their terminal's space. Scan failures are one grey, expandable line. Browsers start collapsed. macOS scans no longer use `lsof` (it hung on SMB mounts); Windows machines are skipped.
+
+## 293 · 2026-11-30
+
+- optional: `~/.config/vega/browser-vpn.json` takes `"chromium"`, an absolute browser binary for the VPN profile only (before `CDP_CHROMIUM`). For example Helium (`brew install --cask helium-browser`) gives the VPN browser its own Dock icon; pair it with a fresh `profile` such as `~/.local/share/vega-chromium-vpn-helium`, then `vega browser vpn stop` and `start`.
+
+## 292 · 2026-11-30
+
+- feature: Ctrl/Cmd-clicking a `localhost`/`127.0.0.1` URL in a terminal on another private machine forwards that port over SSH (same local port when free) and opens it here. The Services panel lists these under "Clicked links" with Stop; they stay open until stopped. Needs herdr-app 0.1.17+.
+
+## 291 · 2026-11-29
+
+- unit: `hc.config` sets `draft_wait = 0` in `$XDG_CONFIG_HOME/herdr-core/config.toml`. hc's key-count draft gate held mail on stale counts (an Esc-cleared input, a dialog answer), and every arrow or scroll key restarted its 60 s. vegad pointers already check the visible input box; `vega mux send` now does too. It waits up to 60 s for an unsent draft to clear, then fails with `draft_pending`.
 
 ## 290 · 2026-11-26
 

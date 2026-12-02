@@ -249,8 +249,9 @@ retrying corp reachability. An unavailable host suggests checking puck's VPN.
 Read optional `$XDG_CONFIG_HOME/vega/browser-vpn.json` (default ~/.config), with
 defaults host=puck, socks_port=1080, cdp_port=9224 and profile=
 `~/.local/share/vega-chromium-vpn`. Reject unknown fields and unsafe collisions.
-VPN defaults to the exact pinned Chrome for Testing build. CDP_CHROMIUM
-overrides the binary; global CDP_PORT/CDP_PROFILE stay separate. Status reads
+VPN defaults to the exact pinned Chrome for Testing build. An optional
+config `chromium` (absolute path; e.g. Helium for its own Dock icon) selects a
+VPN-only binary, before CDP_CHROMIUM, which overrides the binary for both; global CDP_PORT/CDP_PROFILE stay separate. Status reads
 `browser_version` from the owned running browser's DevTools endpoint.
 Stop before changing configuration. State is `$XDG_STATE_HOME/vega/browser/vpn`;
 active.json saves launch settings

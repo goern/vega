@@ -1,7 +1,8 @@
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::fd::FromRawFd;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -158,6 +159,97 @@ fn embedded_fixture_skips_shim_dirs_and_preserves_output_and_status() {
         assert!(!dirs.contains(&f.shim.parent().unwrap().to_path_buf()));
         assert!(!dirs.contains(&f._tmp.path().join("alias")));
     }
+}
+
+fn terminal_output(mut cmd: Command) -> (Output, String) {
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty initializes the two descriptors; the Files own them.
+    let (mut master, slave) = unsafe {
+        assert_eq!(
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        assert_eq!(libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        assert_eq!(libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+        (fs::File::from_raw_fd(master), fs::File::from_raw_fd(slave))
+    };
+    let out = cmd.stdout(slave.try_clone().unwrap()).output().unwrap();
+    drop(cmd);
+    let mut bytes = Vec::new();
+    // SAFETY: the master is still open. Read queued bytes while keeping a
+    // slave fd alive, since closing it first can drop output on macOS.
+    use std::os::fd::AsRawFd;
+    assert_eq!(
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) },
+        0
+    );
+    let e = master.read_to_end(&mut bytes).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+    let text = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
+    (out, text)
+}
+
+#[test]
+fn bead_links_are_for_tty_stdout_and_skip_json() {
+    let f = Fixture::new();
+    script(
+        &f.real,
+        r#"
+      case "$*" in
+        *--json*) printf '%s\n' '{"id":"web-app-0h4c.107"}' ;;
+        *) printf '%s\n' '○ web-app-0h4c.107 P2 herdr-app fan-out' 'Created: 2026-11-30'
+           printf '○ \033[32mweb-app-lhc\033[0m · Parent\nA \033[32mread-only\033[0m viewer takes 50-100 ms.\n' ;;
+      esac
+      if [ -t 1 ]; then printf 'terminal\n' >&2; fi
+      exit 23
+    "#,
+    );
+
+    let expected = concat!(
+        "○ web-app-0h4c.107 P2 herdr-app fan-out\n",
+        "Created: 2026-11-30\n",
+        "○ \x1b[32mweb-app-lhc\x1b[0m · Parent\n",
+        "A \x1b[32mread-only\x1b[0m viewer takes 50-100 ms.\n"
+    );
+    let redirected = f.command().arg("list").bounded_output().unwrap();
+    assert_eq!(redirected.stdout, expected.as_bytes());
+    assert_eq!(redirected.status.code(), Some(23));
+
+    let mut cmd = f.command();
+    cmd.arg("list");
+    let (out, tty) = terminal_output(cmd);
+    assert_eq!(out.status.code(), Some(23));
+    assert_eq!(out.stderr, b"terminal\n");
+    let link = |id| format!("\x1b]8;;vega-bead:{id}\x1b\\{id}\x1b]8;;\x1b\\");
+    let linked = expected
+        .replace("web-app-0h4c.107", &link("web-app-0h4c.107"))
+        .replace("web-app-lhc", &link("web-app-lhc"));
+    assert_eq!(tty, linked);
+
+    for flag in ["--json", "--json=true"] {
+        let mut cmd = f.command();
+        cmd.args(["list", flag]);
+        let (out, tty) = terminal_output(cmd);
+        assert_eq!(out.status.code(), Some(23));
+        assert_eq!(out.stderr, b"terminal\n");
+        assert_eq!(tty, "{\"id\":\"web-app-0h4c.107\"}\n");
+    }
+}
+
+#[test]
+fn terminal_link_relay_preserves_signal_termination() {
+    let f = Fixture::new();
+    script(&f.real, "kill -TERM $$");
+    let mut cmd = f.command();
+    cmd.arg("list");
+    let (out, _) = terminal_output(cmd);
+    assert_eq!(out.status.signal(), Some(libc::SIGTERM));
 }
 
 #[test]

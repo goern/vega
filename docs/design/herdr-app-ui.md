@@ -143,7 +143,7 @@ password is typed only there, without echo, never in argv), waits for Enter, the
 echo off, retries on a failure after the next Enter, and on success says so and waits for the
 window to be closed.
 
-Development stays in the worktree: run `herdr-app check config/herdr-app/mods/vega` and
+Development stays in the worktree: run `nice -n 10 scripts/check-mods.sh` and
 `node --test scripts/herdr-app-mods.test.mjs`. For a live tour use an isolated `HERDR_APP_HOME`
 and scratch hc core as in [slice 5b verification](#slice-5b-verification-2026-11-07), with fake
 keychain data and a harmless terminal script. Never copy mods into the user's app home or apply
@@ -314,19 +314,20 @@ Neither acknowledges an agent's mail.
 
 ## Remote machines (vega-0h4c.26)
 
-The status mod reads the same badge files from every connected `hc machine ls`
-machine with `hc exec --on <machine> --json -- python3 -c <reader>`, every 15 seconds.
-Reads are bounded (8 seconds remotely, 12 seconds for each local subprocess), with
-up to eight parallel readers. This uses the app host's existing hc access and needs
-no additional NATS publication or ACL. Python 3 must be on PATH on both ends.
-Machine names equal registry hosts by convention. Disconnected machines are not
-read; their cards disappear. A failing reader does not hide local or other hosts'
-rows. The status line shows a short error only after three consecutive failures
-for that source; a successful read resets its count (decision 7). Failed sources
-retain their last good rows, whose original timestamps still expire after 60
-seconds; reads never renew them. When `hc machine ls` fails or times out,
-collection continues using the last cached machine inventory. Hosts need
-synchronized clocks.
+The status mod reads one local badge cache every 15 seconds. vegad publishes the
+host's v2 rows through the registry and mirrors peers under
+`$XDG_STATE_HOME/vega/badges/remote/<host>/`. The folder supplies the source
+machine. The mod uses its local `hc machine ls` inventory to show rows only
+for connected machines, skipping paused and known Windows machines. When the
+inventory command fails or times out after 12 seconds, the mod uses the last
+successful list. Badge reads start no remote commands.
+
+A failed source keeps its last good rows until their original timestamps are
+more than 60 seconds old. The status line shows a short error after three
+consecutive failures for that source (decision 7). Empty successful snapshots
+clear their old rows. Hosts need synchronized clocks. Inbox-only hosts with a
+configured badge relay supply counts and waiting-pane details. Their decision
+cards and checkout paths stay on the source host (see [vegad](vegad.md#badges)).
 
 Rows carry the source machine independently of project ID; decision seen/input/result
 keys include that machine, so identical project and bead IDs on two hosts do not
@@ -372,6 +373,21 @@ Mail windows render read-only message cards from `vega post log --json` (an obje
 with `total` and newest-first `messages`, full text and a boolean `read`).
 Notification windows consume the existing newline-delimited `post notes --json`.
 Neither changes acknowledgements. Empty archives and errors remain explicit.
+
+The sidebar mod handles Ctrl/Cmd-clicks on `vega-bead:<id>` links from agent Markdown
+and the bd shim's OSC 8 terminal output. It checks the clicked terminal's checkout,
+then matches the Beads prefix against checkouts from `vega bd status --json` and
+project badges no older than 60 seconds. It prefers the clicked machine and uses
+the shared Beads store to identify linked worktrees. A prefix shared by separate
+projects requires clicking from the intended checkout.
+
+The link opens the project's Board in the same window as the footer's Beads
+segment. The Board reads `bd show <id> --readonly --json` in the resolved checkout
+and displays an expanded Linked row with its status, including for closed beads.
+It highlights the matching row if it also appears below. The × beside Linked
+clears the pin, and clicking another link for the same project replaces it. Invalid
+or unresolved links show a toast. A failed bead lookup appears in the Linked section.
+Click the link again to retry that lookup.
 
 The inbox closes itself on refresh when its selected project has no decision
 cards and no live waiting panes. Unrelated projects do not keep a filtered window
@@ -478,8 +494,15 @@ context, the project window holds details and actions.
   pinned (key `vega-project-<project id>`, one window per project) and follow (key
   `vega-project-follow`; each second the window reopens in place on the focused terminal's
   project, keeping the tab). The window owns a focus handle so Esc closes it.
+  Two title-bar icons grow and shrink the window one step through Normal (640 px × 70%), Wide (60% × 80%), and Near full (90% × 90%); each is dimmed at its end.
+  It reopens the same key with the active tab and linked bead. Herdr's persisted shared
+  state carries the viewer's preference across the footer, sidebar, and bead link handler.
+  Each opener mirrors the preference in its own localStorage and uses it as a fallback.
+  The sizing helper lives in `vega-sidebar/project-window.js` and is also staged in the
+  `vega` mod directory because Herdr resolves imports within each mod. Remove the toggle
+  when [herdr-app #353](https://github.com/herdrdev/herdr-app/issues/353) ships native resizing.
   Tabs: Overview (UAC, needs-you tiles, beads counts, sentinels with beads, CI watches,
-  capacity bars), Inbox (in progress / ready / blocked from `bd`, expandable rows),
+  capacity bars), Board (linked bead and expandable in progress / ready / blocked rows from `bd`),
   Decisions (answer via `vega uac answer`, dismiss via `bd close --reason`), Asks
   (`vega notify list --json --project <id>`, read locally for every project because the list
   comes from the registry; Ack and Resolve run `vega notify ack|resolve <host>=<id>`, which
@@ -614,8 +637,9 @@ until the reviewed profile is installed/applied and the local overlay reset.
 
 ## Services right panel (vega-0h4c.95)
 
-`vega-services` is a child of `panel-body` beside Files and Changes, toggled by
-vega-tabs. Apply its new `herdr-app.vega-services` whole-folder config unit before
+`vega-services` is its own column (`services-dock`, 260 px) right of the
+Files/Changes panel and always open, like the sidebar on the left; the Services
+button in vega-tabs only hides and shows that column. Apply its new `herdr-app.vega-services` whole-folder config unit before
 the layout; no shipped layout or mod is edited in place. The original small
 implementation and prior-art licenses are documented in its UPSTREAM.md.
 
@@ -632,11 +656,19 @@ input signature. Colours and the headed-window mark come from vega-browser
 ([browser.md](browser.md), phase 2).
 
 On first show and explicit Refresh it snapshots listeners (`ss -tlnpH` on Linux,
-`lsof` on macOS), parent PIDs and listener cwds through `exec` on each space’s hc
+`netstat` plus libproc on macOS, since `lsof` hangs on SMB mounts; Windows is skipped), parent PIDs and listener cwds through `exec` on each space’s hc
 machine. Python 3 plus ps and ss/lsof are required there. The panel groups by
 `vega.project-id` (a UAC’s label wins within its space), space and machine.
-Only the focused project's services appear, across all its machines/spaces;
-the focused live `vega.role=uber` terminal alone enables the unscoped list.
+Every project is listed with a count; the focused project is expanded and
+highlighted (its focused space's sub-header too), others are collapsed, and a
+focused live `vega.role=uber` terminal expands all. A click on a project header
+overrides that until focus returns to the project. One line per service (status
+dot, name :port, Forward/Stop), details in the tooltip; scan errors are one grey,
+expandable line.
+The helper's `classify` tags each listener from its argv only (kind, detail, a URL
+scheme an app handles, the owning .app bundle on macOS). A click opens HTTP(S) in
+the browser, database schemes with `open` (copy plus a toast when no app handles
+it), brings a local app forward for CDP and other app-owned ports, else copies.
 Project resolution follows sidebar identity rules: full IDs, unambiguous legacy
 names, UAC space labels and live ancestors. An unresolved focus shows only
 registrations with no resolvable project in the labelled global group.
@@ -810,3 +842,12 @@ Core status plus harness/program/report evidence supplies an agent row without
 adopting a pane. Native rows win on address; existing project labels, group
 claims and ancestor project/space resolution decide placement. The same view,
 Active and pin filters apply, and input changes invalidate the render cache.
+
+## Terminals panel for machines without the vega layout (vega-c8oj)
+
+`vega-terminals` lists every live hc terminal the app sees, grouped by space, and
+the ones without a space (started with plain `hc run`, so no pane anywhere) on
+top with Peek (`terminal.show`) and Open tab (`terminal.keep`). It is a standalone
+mod for app installs on the stock layout (io-win): `place: right` docks it once,
+and a palette entry ("Terminals (all hc sessions)") opens it as an overlay. No
+vega config unit deploys it yet; it is copied with `hc file write --on <machine>`.

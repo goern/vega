@@ -114,8 +114,10 @@ Extensions are **additive plus annotation**:
   projects (exit 0 while healthy, exit 1 while stopped, stderr explanation). If a registered
   common directory resolves to a different project ID, it also exits 1: quiesce writers and
   perform the journaled rekey; do not run Dolt push/pull. `VEGA_BD_MANUAL=1` bypasses the guard.
-  Unregistered directories, resolver failures and other commands execute the real bd unchanged.
+  Unregistered directories, resolver failures and other commands pass the sync guard.
   See [beads-sync.md](beads-sync.md) and [project-identity.md](project-identity.md).
+- Documented deviation: the `bd` shim wraps IDs in human-readable issue output with OSC 8 links on
+  a TTY. JSON and redirected stdout remain byte-identical.
 - Documented deviation: the `git` shim may fail `git push` (exit 1) in agent sessions when the repo has a
   `.vega/gate.toml` on the push target and no gate review passed for the relevant diff; it then starts the
   review (`vega gate start`) and says on stderr where it runs. Every other git command is `exec`ed

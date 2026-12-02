@@ -3,6 +3,15 @@ It may list streams and read stream info, messages (STREAM.MSG.GET, DIRECT.GET) 
 publish, ack, fetch, create consumers, delete, purge, update or create. The UI connection must use inbox prefix
 _INBOX_viewer and browse without consumers (NUI edge 46bef72 or later, not NUI v0.9.3).
 
+--backup-user U... adds a dedicated orrery JetStream backup key. Use reply and snapshot
+subscriptions with one token after _INBOX_orrery_nats_backup. For requests, use an exact
+reply subscription per request, since a client's default reply multiplexer can use .>.
+The grant covers stream discovery, snapshots and message gets for VEGA_HISTORY, the agreed
+inbox archives, the registry and the catalog. Use a client that issues SNAPSHOT directly.
+The nats stream backup command requires STREAM.INFO, which this grant excludes.
+This grant is for preparation only.
+The broker's snapshot delivery can bypass the client's publish ACLs.
+
 The admin user may list consumers and read stream info of all hosts, and create streams only for --create hosts.
 Keep --create empty in steady state: a create right on a missing stream lets the admin make it a mirror of
 another host's stream that republishes all mail to the admin.
@@ -25,9 +34,11 @@ vega.quarantine.<self>.> for that.
 ($JS.API.DIRECT.GET.KV_VEGA_REGISTRY.$KV.VEGA_REGISTRY.<key>); no stream info (it would list the keys), put,
 delete or watch. With <control>.theme there, the host's vegad follows its control host's dark/light mode.
 
-Keychain status from an inbox-only host uses an exact command grant, e.g.
---cmd-grant puck=vega.cmd.proteus.keychain.puck. Only its private recipient (proteus) also gets
-publish on $KV.VEGA_REGISTRY.puck.status.keychain, to relay strictly validated display samples.
+Keychain or badge status from an inbox-only host uses an exact command grant, e.g.
+--cmd-grant puck=vega.cmd.proteus.keychain.puck or --cmd-grant puck=vega.cmd.proteus.badges.puck.
+Only its private recipient (proteus) also gets publish on the matching registry key
+($KV.VEGA_REGISTRY.puck.status.keychain or $KV.VEGA_REGISTRY.puck.status.badges)
+to relay strictly validated display samples.
 Puck gets no registry write, stream info, new read or watch right. Never grant an inbox-only host
 any KV publish subject: Nats-Rollup: all can erase the entire shared bucket, even from one key.
 
@@ -40,6 +51,7 @@ Examples:
   vega post auth-config --file hosts.txt --admin UXYZ... --inbox-only puck --quarantine puck \
       --registry-read puck=proteus.theme
   vega post auth-config --file hosts.txt --admin UXYZ... --viewer UVIEW... --retired-host deimos
+  vega post auth-config --file hosts.txt --backup-user UBACKUP...
   (hosts.txt: active host=U... lines, # comments)
 
 One-time registry TTL migration: `--create registry-ttl` grants the admin only

@@ -10,7 +10,7 @@ Mux finds a window with herdr-app ls locally, then on saved hc hosts via direct
 machine.exec argv (no shell, including Windows). It uses that window for placement,
 strips target-machine prefixes from space/tab IDs, and starts the child with both
 labels and core keep enabled. The sidebar still nests it under its parent across machines.
-Headless remote children stay unplaced. Without a reachable window, or when placement
+Headed and headless remote children are placed alike. Without a reachable window, or when placement
 fails, spawn continues unplaced with a hint; it never borrows the parent's space IDs.
 hc receives env separately through terminal.run and the task at launch;
 show reports startup output. Session IDs are captured by ancestry-verified vega calls
@@ -33,8 +33,9 @@ abort the spawn. The brief names the bead, even without --prompt. Spawn records 
 bead, tier, model and reason for show/reopen; hc publishes vega.tier-why and vega.bead labels.
 Local --cwd selects the project (a relative path is taken from the current directory and must exist); remote spawns use the caller's project pins.
 
-Spawns are headed by default: the user answers questions in the pane. Add --headless
-for an unattended child whose in-pane questions must go to its parent. Every spawn
+Spawns are headless by default: the child's in-pane questions go to its parent. Add
+--headed (alias --interactive) for an interactive child whose user answers in the pane;
+--headless is still accepted. Every spawn
 records its mode, including --no-parent and a pane stopped at a startup dialog;
 --resume preserves it. Older children without a valid record remain headless.
 Change or inspect it with `vega mux mode <pane|name> [headed|headless]`.
@@ -51,7 +52,7 @@ Default agent args (extra args after `--` are appended):
 Examples:
   vega mux spawn rev --kind codex --bead <id>
   vega mux spawn analysis --kind codex --tier flagship --why "Investigate a cross-service root cause"
-  vega mux spawn helper --kind claude --tier balanced --headless --at split --prompt "Run the tests and report failures."
+  vega mux spawn helper --kind claude --tier balanced --at split --prompt "Run the tests and report failures."
   vega mux spawn api --kind pi --cwd ~/src/api --at workspace -- --model zai/glm-5.3
   vega mux spawn fix --kind claude --bead <id> --worktree fix-login --base origin/main --prompt-file /tmp/task.md
   vega mux spawn gate-rev --kind codex --env VEGA_GATE_ROLE=reviewer -- -m gpt-6-luna

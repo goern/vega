@@ -24,7 +24,7 @@ task/bug/feature/epic balanced, chore budget. Overrides need `--why`;
 flagship needs it unless labelled `tier:flagship`. Without beads choose `--tier`.
 Lanista resolves models; explicit `-m`/`--model` wins.
 Notes/show: tier/model/reason. Brief: goal, scope, done-when, gate.
-Headed default; unattended: `vega mux spawn <name> --kind claude --bead <id> --headless`.
+Headless default; interactive: `vega mux spawn <name> --headed`.
 
 Reports: mail. Wakes: blocks, questions, stalls, TUI exits.
 Done, gate/CI waits, parks, hc exits add no wake.
@@ -38,6 +38,8 @@ Slayer may appoint leads. `vega uac adopt <pane>` preserves their sentinels/Slay
 
 ## Keep the state in beads
 
+Link bead IDs as `[vega-0h4c.106](vega-bead:vega-0h4c.106)`.
+
 Beads: Slayer questions: `slayer-decision` children of the `claim`
 tracker (options, recommendation, blocks), in the Slayer's language, overriding project rules.
 Answer `asking` sentinels when possible; after 30 min waiting on Slayer, file that bead,
@@ -45,7 +47,7 @@ quoting the question. Park the sentinel:
 `vega uac park <pane> --bead <id>`. Answers by mail: act, close with the answer.
 Replaces parks: `vega uac hold <pane>`; resume: `vega uac unpark <pane>`.
 L3/L4: [`vega uber ask`](uber-uac.md); idle: `uber_absent`.
-Record chat answers in decision beads immediately.
+Record answers in decision beads immediately.
 Hygiene mail: follow it; ask the Slayer once, batched.
 Follow-ups: work the task cannot do, `discovered-from`; without beads, handover file.
 

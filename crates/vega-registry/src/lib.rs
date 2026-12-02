@@ -31,6 +31,10 @@
 //! - `<host>.janitor` = {at, rows}: the host's checkouts (vega janitor's
 //!   `summary.json`, docs/design/janitor.md); `read` lists but does not
 //!   fetch it (~70 KB), vegad pulls it every few minutes into a file.
+//! - `<host>.badges.v2.<hex(project)>` = the host's saved v2 project badge row.
+//!   `read` lists these keys; vegad pulls their bodies into its local cache.
+//! - `<host>.status.badges` = an inbox-only host's bounded badge snapshot,
+//!   written by its private control host, with sample timestamps in place of a beat.
 //! - `<host>.theme` = {mode, source, at}: the dark/light mode vega theme last
 //!   applied there; headless hosts follow their control host's (vega-lhc.86).
 //! - `<host>.lanista.v2.<project>.<seat>.<lane>.<tier>` = runtime model pins;
@@ -112,6 +116,35 @@ pub fn uac_key(host: &str, project: &str) -> String {
         token(host),
         vega_herdr::project::encode_component(project)
     )
+}
+
+pub fn badge_key(host: &str, project: &str) -> String {
+    format!(
+        "{}.badges.v2.{}",
+        token(host),
+        vega_herdr::project::encode_component(project)
+    )
+}
+
+/// The owning host and canonical filename stem, safe as path components.
+pub fn parse_badge_key(key: &str) -> Option<(&str, &str)> {
+    let (host, rest) = key.split_once('.')?;
+    let project = rest.strip_prefix("badges.v2.")?;
+    if host.is_empty() || host != token(host) {
+        return None;
+    }
+    let id = vega_herdr::project::decode_component(project).ok()?;
+    (!id.is_empty() && vega_herdr::project::encode_component(&id) == project)
+        .then_some((host, project))
+}
+
+pub fn relayed_badges_key(host: &str) -> String {
+    format!("{}.status.badges", token(host))
+}
+
+pub fn relayed_badges_host(key: &str) -> Option<&str> {
+    let host = key.strip_suffix(".status.badges")?;
+    (!host.is_empty() && host == token(host)).then_some(host)
 }
 
 /// Legacy project keys belong exclusively to the backed-up cutover plan.
@@ -820,6 +853,7 @@ fn accepted_status_key(key: &str, inbox_only: &[String]) -> bool {
     !inbox_only.iter().any(|h| h == host)
         || !rest.starts_with("status.")
         || rest == "status.keychain"
+        || rest == "status.badges"
 }
 
 /// `read`, fetching only the keys of these kinds (`beat`, `agent`, `uac`, ...).
@@ -859,7 +893,12 @@ pub async fn read_kinds(
         kinds.is_none_or(|ks| k.split('.').nth(1).is_some_and(|kind| ks.contains(&kind)))
             && match parse_note_key(k) {
                 Some((h, id)) => h != own && seen.as_ref().is_some_and(|s| s.unread(h, id)),
-                None => !is_note(k) && !is_janitor(k),
+                None => {
+                    !is_note(k)
+                        && !is_janitor(k)
+                        && parse_badge_key(k).is_none()
+                        && relayed_badges_host(k).is_none()
+                }
             }
     };
     let keys = view.keys.clone();
@@ -1695,13 +1734,40 @@ esac
 #[cfg(test)]
 mod status_tests {
     #[test]
+    fn badge_keys_preserve_the_project_and_reject_unsafe_components() {
+        let key = super::badge_key("ganymede", "git.example/team/répo");
+        let (host, project) = super::parse_badge_key(&key).unwrap();
+        assert_eq!(host, "ganymede");
+        assert_eq!(
+            vega_herdr::project::decode_component(project).unwrap(),
+            "git.example/team/répo"
+        );
+        for key in [
+            ".badges.v2.61",
+            "../host.badges.v2.61",
+            "bad/host.badges.v2.61",
+            "host.badges.v2.",
+            "host.badges.v2.6A",
+            "host.badges.v2.ff",
+            "host.badges.v2.61.more",
+        ] {
+            assert!(super::parse_badge_key(key).is_none(), "{key}");
+        }
+        let relay = super::relayed_badges_key("puck");
+        assert_eq!(super::relayed_badges_host(&relay), Some("puck"));
+        assert_eq!(super::relayed_badges_host("puck.status.badges.extra"), None);
+    }
+
+    #[test]
     fn restricted_status_is_allowlisted() {
         let hosts = vec!["corp".to_string()];
         assert!(super::accepted_status_key("corp.status.keychain", &hosts));
+        assert!(super::accepted_status_key("corp.status.badges", &hosts));
         for key in [
             "corp.status.x",
             "corp.status.agent.x",
             "corp.status.keychain.extra",
+            "corp.status.badges.extra",
         ] {
             assert!(!super::accepted_status_key(key, &hosts), "{key}");
         }

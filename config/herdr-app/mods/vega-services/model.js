@@ -1,6 +1,8 @@
 // Pure attribution: machine boundaries first, ancestry before directory fallback.
-export const PRIVATE_HOSTS = new Set(["proteus", "ganymede", "io", "io-wsl", "titan"]);
-export const privateTarget = target => PRIVATE_HOSTS.has((target ?? "").split("@").at(-1));
+export const PRIVATE_HOSTS = new Set(["proteus", "ganymede", "io", "io-wsl", "rhea", "titan"]);
+// A machine name or SSH target (user@host, or the tailnet name host.<tailnet>.ts.net).
+const TAILNET = /\.[a-z0-9-]+\.ts\.net$/i;
+export const privateTarget = target => PRIVATE_HOSTS.has((target ?? "").split("@").at(-1).replace(TAILNET, ""));
 export const machineOf = address => address?.includes("/") ? address.split("/")[0] : null;
 export function spaceOf(term, allSpaces) {
   const label = term.labels?.["herdr.space"];
@@ -57,8 +59,8 @@ export function selectedProject(focus, allTerms) {
 export function serviceAddress(row, forward) {
   const host = row.host === "::1" ? "[::1]" : row.host;
   const address = row.url || row.address || `${row.scheme || "tcp"}://${host}:${row.port}`;
-  if (!forward || !/^(https?|tcp):\/\//i.test(address)) return address;
-  return address.replace(/^((?:https?|tcp):\/\/)[^/?#]+/i, (_match, scheme) => `${scheme}127.0.0.1:${forward.local}`);
+  if (!forward || !/^(https?|tcp|mysql|postgres|redis|socks5):\/\//i.test(address)) return address;
+  return address.replace(/^((?:https?|tcp|mysql|postgres|redis|socks5):\/\/)[^/?#]+/i, (_match, scheme) => `${scheme}127.0.0.1:${forward.local}`);
 }
 // ps includes comm plus argv; inspect executable/package positions, not arbitrary args.
 export function browserProcess(process) {
@@ -116,3 +118,22 @@ export function attribute(snapshot, machine, allTerms, allSpaces, allPanes) {
   }
   return [...rows.values()];
 }
+
+// Ctrl/Cmd-clicked loopback links (link.js, vega-ic3w). One shared map keyed by
+// machine and remote port lets the panel list and stop forwards the handler made.
+export const LINK_FORWARDS = "vega.services.links";
+export const LINK_OWNER = "links";
+export function loopbackLink(url) {
+  const m = /^(https?):\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::([0-9]{1,5}))?([/?#].*)?$/i.exec(url ?? "");
+  if (!m) return null;
+  const scheme = m[1].toLowerCase(), name = m[2].toLowerCase();
+  const port = m[3] ? Number(m[3]) : scheme === "https" ? 443 : 80;
+  if (!(port > 0 && port < 65536)) return null;
+  return {scheme, name, port, rest: m[4] ?? "", host: name === "[::1]" ? "::1" : "127.0.0.1"};
+}
+// The forward binds 127.0.0.1 only. Keep "localhost" (cookies, OAuth redirects).
+export function rewriteLink(link, local) {
+  const name = link.name === "localhost" ? "localhost" : "127.0.0.1";
+  return `${link.scheme}://${name}:${local}${link.rest}`;
+}
+export const linkKey = (machine, link) => `${machine}|${link.host}|${link.port}`;

@@ -253,6 +253,21 @@ pub fn pi_prefix(root: &mut Value) -> Result<bool, String> {
     Ok(true)
 }
 
+/// `hc.config`: `draft_wait = 0` in hc's config, other keys untouched. hc's
+/// key-count draft gate holds sends on stale counts (Esc-cleared input, dialog
+/// answers) for 60 s after any key; vega checks the visible input line instead
+/// (docs/design/config.md). An unchanged file keeps its text byte for byte.
+pub fn hc_draft_wait(live: &str) -> Result<String, String> {
+    let mut doc = live
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("herdr-core/config.toml: {e}"))?;
+    if doc.get("draft_wait").and_then(|v| v.as_integer()) == Some(0) {
+        return Ok(live.to_string());
+    }
+    doc["draft_wait"] = toml_edit::value(0);
+    Ok(doc.to_string())
+}
+
 /// What [`seed`] did per key.
 #[derive(Debug, Default, PartialEq)]
 pub struct Seeded {

@@ -79,14 +79,22 @@ def generate(app_home, version):
                 static_status_mods(child)
 
     static_status_mods(tree)
-    def services_panel(node):
-        if node.get("id") == "panel-body":
-            node.setdefault("children", []).append({
-                "id": "services", "type": "block", "content": {"mod": "vega-services"}})
-        for child in node.get("children", []):
-            services_panel(child)
+    # Services is its own always-open column right of the Files/Changes panel,
+    # like the sidebar on the left; it also handles clicked localhost links.
+    def services_dock(node):
+        children = node.get("children", [])
+        if any(child.get("id") == "panel" for child in children):
+            children.append({"id": "services-dock", "type": "column", "size": {"px": 260}, "min": 200, "max": 600,
+                "children": [{"id": "services", "type": "block", "content": {"mod": "vega-services"}}]})
+            return True
+        return any(services_dock(child) for child in children)
 
-    services_panel(tree)
+    handlers = tree.setdefault("link_handlers", [])
+    if services_dock(tree) and "vega-services" not in handlers:
+        handlers.append("vega-services")
+    # Bead links also work in layouts without a Services dock.
+    if "vega-sidebar" not in handlers:
+        handlers.append("vega-sidebar")
     tree["cloned_from"] = {"name": "main", "version": version}
     tree["vega_source"] = {
         "installed_hash": fingerprint,

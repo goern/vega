@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { exec, home, theme, watchFolder, shared, setShared, openOverlay, closeOverlay, notify, nextCommand, run, spaces, agents, terminals, focused, props } from "herdr";
+import { openProjectWindow } from "./project-window.js";
 
 // The capacity provider behind an agent kind (vega lanista lanes: pi runs zai).
 const PROVIDER = { "claude-code": "claude", claude: "claude", codex: "codex", pi: "zai" };
@@ -8,18 +9,62 @@ const PROVIDER = { "claude-code": "claude", claude: "claude", codex: "codex", pi
 // Shared state survives restarts; overlay ids and in-flight launches do not.
 const KEYCHAIN_SESSION = `${Date.now()}-${Math.random()}`;
 
-// Assumes the same user and XDG_STATE_HOME as vegad; this reads the mod's environment,
-// not the app config home. Both processes must share that state directory.
-// Read in one subprocess: no shell interpolation, no terminal/session identity.
-const readBadges = `import os,json,pathlib
-root=pathlib.Path(os.environ.get('XDG_STATE_HOME',str(pathlib.Path.home()/'.local/state')))/'vega/badges/v2'
+// Assumes the same user and XDG_STATE_HOME as vegad. The machine list is
+// local hc inventory; badge contents come from local files only.
+const readBadges = `import os,json,pathlib,re,subprocess,sys,time
+root=pathlib.Path(os.environ.get('XDG_STATE_HOME') or str(pathlib.Path.home()/'.local/state'))/'vega/badges'
+windows=set(json.loads(sys.argv[2]))
+errors={}
+try:
+ p=subprocess.run(['hc','machine','ls','--json'],capture_output=True,text=True,timeout=12)
+ if p.returncode: raise ValueError()
+ machines=json.loads(p.stdout)['machines']
+ if not isinstance(machines,list) or any(not isinstance(m,dict) for m in machines): raise ValueError()
+except (OSError,ValueError,KeyError,subprocess.TimeoutExpired) as e:
+ machines=json.loads(sys.argv[1])
+ errors['machines']='hc machine ls'+(' slow ('+format(e.timeout,'g')+' s)' if isinstance(e,subprocess.TimeoutExpired) else ' unavailable')
+cfg=pathlib.Path(os.environ.get('XDG_CONFIG_HOME') or str(pathlib.Path.home()/'.config'))/'vega/paused-machines'
+try: paused={line.split('#')[0].strip() for line in cfg.read_text().splitlines()}-{''}
+except OSError: paused=set()
+for m in machines:
+ if m.get('name') in paused: m['state']='paused'
+active={m['name'] for m in machines if m.get('state')=='connected' and isinstance(m.get('name'),str)
+        and re.fullmatch('[A-Za-z0-9_-]+',m['name']) and m['name'] not in windows}
 rows=[]
-for p in root.glob('*.json'):
- try:
-  row=json.loads(p.read_text())
-  if row.get('schema')==2: rows.append(row)
- except (OSError,ValueError): pass
-print(json.dumps({'folder':str(root),'rows':rows}))`;
+def read(folder,machine):
+ source=machine or 'local'
+ try: paths=sorted(folder.iterdir())
+ except FileNotFoundError: return
+ except OSError:
+  errors[source]=source+' badges unavailable'
+  return
+ for p in paths:
+  if p.suffix!='.json': continue
+  try:
+   row=json.loads(p.read_text())
+   if not isinstance(row,dict): raise ValueError()
+   if row.get('schema')!=2: continue
+   if not isinstance(row.get('project'),str) or not isinstance(row.get('at'),(int,float)): raise ValueError()
+   row['machine']=machine
+   if machine:
+    panes=row.get('waiting_panes',[])
+    if not isinstance(panes,list): raise ValueError()
+    row['waiting_panes']=[dict(w,pane='hc:'+machine+'/'+w['pane'].removeprefix('hc:')) for w in panes
+                          if isinstance(w,dict) and isinstance(w.get('pane'),str)
+                          and re.fullmatch('(?:hc:)?t[0-9][A-Za-z0-9]*',w['pane'])]
+   rows.append(row)
+  except FileNotFoundError: continue
+  except (OSError,ValueError): errors[source]=source+' badges unavailable'
+read(root/'v2','')
+for machine in sorted(active): read(root/'remote'/machine,machine)
+try:
+ status=json.loads((root/'remote/errors.json').read_text())
+ if time.time()-status['at']<=60:
+  for source in status['errors'].keys() & active: errors[source]=source+' badges unavailable'
+except FileNotFoundError: pass
+except (OSError,ValueError,KeyError,TypeError,AttributeError): errors['registry']='remote badge status unavailable'
+print(json.dumps({'folder':str(root/'v2'),'rows':rows,'machines':machines,
+                  'errors':[{'source':source,'message':msg} for source,msg in errors.items()]}))`;
 
 // One local registry snapshot; no per-host execution from the UI.
 const readKeychains = `import os,json,pathlib
@@ -41,42 +86,6 @@ const unlockScript = [
   `printf '\\nUnlocked. vegad sees it within a minute. Close this window with x.\\n'`,
   `IFS= read -r enter`,
 ].join("; ");
-
-// Only saved, connected hc machines are read. No reverse link or registry ACL
-// change is needed; hc's SSH connection already authorizes execution there.
-const collectBadges = `import sys,json,subprocess,base64,concurrent.futures
-reader=sys.argv[1]
-def failure(label,e):
- return label+(' slow ('+format(e.timeout,'g')+' s)' if isinstance(e,subprocess.TimeoutExpired) else ' unavailable')
-def command(args):
- p=subprocess.run(args,capture_output=True,text=True,timeout=12)
- if p.returncode: raise ValueError(p.stderr or p.stdout or 'command failed')
- return json.loads(p.stdout)
-local=command([sys.executable,'-c',reader])
-for row in local['rows']: row['machine']=''
-errors=[]
-try: machines=command(['hc','machine','ls','--json'])['machines']
-except (OSError,ValueError,KeyError,subprocess.TimeoutExpired) as e:
- machines=json.loads(sys.argv[2]); errors.append({'source':'machines','message':failure('hc machine ls',e)})
-def remote(m):
- name=m['name']
- try:
-  wrapped=command(['hc','exec','--json','--on',name,'--timeout','8','--','python3','-c',reader])
-  if wrapped.get('code')!=0: raise ValueError(base64.b64decode(wrapped.get('stderr','')).decode('utf-8',errors='replace') or 'remote badge reader failed')
-  data=json.loads(base64.b64decode(wrapped['stdout'],validate=True))
-  rows=data['rows']
-  for row in rows:
-   row['machine']=name
-   row['waiting_panes']=[dict(w,pane='hc:'+name+'/'+w['pane'].removeprefix('hc:')) for w in row.get('waiting_panes',[]) if w.get('pane','').removeprefix('hc:').startswith('t') and '/' not in w['pane']]
-  return rows,None
- except (OSError,ValueError,KeyError,TypeError,subprocess.TimeoutExpired) as e: return [],{'source':name,'message':failure('hc '+name+' badges',e)}
-with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
- for rows,error in pool.map(remote,[m for m in machines if m.get('state')=='connected']):
-  local['rows'].extend(rows)
-  if error: errors.append(error)
-local['machines']=machines
-local['errors']=errors
-print(json.dumps(local))`;
 
 // Scratch apps must never create a detached daemon with a private state home, locally or on a
 // machine. The app host owns vegad startup; no login job exists (vega-0h4c.42). The command
@@ -252,11 +261,11 @@ export default class Vega extends View {
     const f = focused()?.terminal ?? "";
     const host = (f.includes("/") ? f.split("/")[0] : this.localKeychainHost ?? "").toLowerCase();
     return (this.keychains ?? []).filter(row => row.host === host).map(row => div().id(`keychain-${row.host}`).px(4)
-      .text_color(row.state === "locked" ? t.ansi1 : row.state === "unlocked" && row.agent?.state === "ready" ? t.ansi2 : t.dim)
-      .tooltip(`${row.host}: login keychain ${row.state} since ${new Date(row.since*1000).toLocaleString()}\nSSH ~/.ssh/agent.sock: ${row.agent?.state ?? "unknown"}${row.agent?.keys != null ? ` · ${row.agent.keys} keys` : ""}\n${row.agent?.state === "ready" ? "Loaded keys are usable by any process of this user." : "hc uses a Background session. Check the Aqua local.ssh-agent LaunchAgent; in Terminal.app run ssh-add --apple-use-keychain <key>, then ssh-add --apple-load-keychain with SSH_AUTH_SOCK=$HOME/.ssh/agent.sock."}`)
+      .text_color(row.state === "locked" ? t.ansi1 : row.state === "unlocked" && ["ready", "unused"].includes(row.agent?.state) ? t.ansi2 : t.dim)
+      .tooltip(`${row.host}: login keychain ${row.state} since ${new Date(row.since*1000).toLocaleString()}\n${row.agent?.state === "unused" ? "SSH: no local.ssh-agent on this host; the default agent and UseKeychain serve SSH." : `SSH ~/.ssh/agent.sock: ${row.agent?.state ?? "unknown"}${row.agent?.keys != null ? ` · ${row.agent.keys} keys` : ""}\n${row.agent?.state === "ready" ? "Loaded keys are usable by any process of this user." : "hc uses a Background session. Check the Aqua local.ssh-agent LaunchAgent; in Terminal.app run ssh-add --apple-use-keychain <key>, then ssh-add --apple-load-keychain with SSH_AUTH_SOCK=$HOME/.ssh/agent.sock."}`}`)
       .on_click((_e, cx) => { if (row.state === "locked") this.openKeychain(row, cx); })
       .child(svg("mods/vega/lock.svg").size(13))
-      .child(` ${row.agent?.keys ?? "?"}`));
+      .when(row.agent?.state !== "unused", el => el.child(` ${row.agent?.keys ?? "?"}`)));
   }
 
   // The focused terminal's project and that project's live UAC (same machine first).
@@ -309,8 +318,7 @@ export default class Vega extends View {
   openProject(tab) {
     const ctx = this.ctx;
     if (!ctx?.project) return;
-    openOverlay({ kind: "window", key: `vega-project-${ctx.project}`, width: 640, height: 0.7,
-      mod: "vega-sidebar", props: { projectConfig: ctx.project, uac: ctx.uac?.address ?? null, tab } });
+    openProjectWindow({ projectConfig: ctx.project, uac: ctx.uac?.address ?? null, tab });
   }
 
   contextSegments(t) {
@@ -352,7 +360,7 @@ export default class Vega extends View {
   }
 
   async badges(cx) {
-    const result = await exec("python3", ["-c", collectBadges, readBadges, JSON.stringify(this.machines ?? [])]);
+    const result = await exec("python3", ["-c", readBadges, JSON.stringify(this.machines ?? []), JSON.stringify([...this.windowsMachines()])]);
     if (result.code !== 0) throw new Error("badge reader unavailable");
     const data = JSON.parse(result.stdout);
     this.machines = data.machines ?? this.machines;
@@ -361,8 +369,10 @@ export default class Vega extends View {
     const errors = (data.errors ?? []).filter(e => !this.started?.get(e.source)?.notProvisioned);
     this.readErrors(errors, cx);
     const failed = new Set(errors.map(e => e.source));
-    // Keep only failed sources; successful empty reads and removed machines clear old rows.
-    data.rows.push(...(shared("vega.badges") ?? []).filter(r => failed.has(r.machine || "local")));
+    // Keep prior rows only for a failed source and only when that row did not arrive.
+    const key = r => JSON.stringify([r.machine || "", r.project]);
+    const received = new Set(data.rows.map(key));
+    data.rows.push(...(shared("vega.badges") ?? []).filter(r => failed.has(r.machine || "local") && !received.has(key(r))));
     const now = Date.now()/1000;
     const rows = data.rows.filter(r => now-r.at <= 60);
     // A changed timestamp renews freshness, but never reopens an old decision.
@@ -420,6 +430,23 @@ export default class Vega extends View {
     this.startRemotes(cx);
   }
 
+  // Machines seen to run Windows (the starter's marker).
+  // Remembered across restarts and shared, so no mod starts python3 there.
+  windowsMachines() {
+    if (!this.windows) {
+      try { this.windows = new Set(JSON.parse(localStorage.getItem("windows-machines") ?? "[]")); } catch (_) { this.windows = new Set(); }
+      setShared("vega.windows-machines", [...this.windows]);
+    }
+    return this.windows;
+  }
+  markWindows(name) {
+    const set = this.windowsMachines();
+    if (set.has(name)) return;
+    set.add(name);
+    try { localStorage.setItem("windows-machines", JSON.stringify([...set])); } catch (_) {}
+    setShared("vega.windows-machines", [...set]);
+  }
+
   // Starts vegad on every connected hc machine: when it turns connected, then every few
   // minutes (a failure retries after a minute). A failure shows after three in a row.
   async startRemotes(cx) {
@@ -439,12 +466,15 @@ export default class Vega extends View {
             const raw = outer.stdout || (outer.code === 1 ? outer.stderr : "");
             return {outer, result: raw ? JSON.parse(raw) : {}};
           };
-          let {outer, result} = await start(["sh", "-c", remoteStart]);
+          // A known Windows machine starts vega-post.exe directly, no sh probe.
+          const known = this.windowsMachines().has(name);
+          let {outer, result} = known ? {outer: {}, result: {}} : await start(["sh", "-c", remoteStart]);
           const missing = (program) => [0, 1].includes(outer.code) && result.error?.kind === "spawn_failed" && result.error?.message === `cannot start ${program}: program not found`;
           // hc encodes stdout in base64. Require both the reserved exit and its marker.
           const marked = (code, stdout) => outer.code === 0 && result.code === code && result.stdout === stdout && !result.timed_out && !result.signal;
           notProvisioned = marked(77, "dmVnYS1ub3QtcHJvdmlzaW9uZWQK");
-          if (missing("sh") || marked(78, "d2luZG93cwo=")) {
+          if (known || missing("sh") || marked(78, "d2luZG93cwo=")) {
+            this.markWindows(name);
             ({outer, result} = await start(["vega-post.exe", "relay", "start"]));
             notProvisioned = missing("vega-post.exe");
           }

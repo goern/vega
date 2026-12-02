@@ -136,15 +136,26 @@
                       "content": {
                         "mod": "changes"
                       }
-                    },
-                    {
-                      "id": "services",
-                      "type": "block",
-                      "content": {
-                        "mod": "vega-services"
-                      }
                     }
                   ]
+                }
+              ]
+            },
+            {
+              "id": "services-dock",
+              "type": "column",
+              "size": {
+                "px": 260
+              },
+              "min": 200,
+              "max": 600,
+              "children": [
+                {
+                  "id": "services",
+                  "type": "block",
+                  "content": {
+                    "mod": "vega-services"
+                  }
                 }
               ]
             }
@@ -162,6 +173,10 @@
         }
       ]
     }
+  ],
+  "link_handlers": [
+    "vega-services",
+    "vega-sidebar"
   ],
   "cloned_from": {
     "name": "main",

@@ -87,6 +87,7 @@ pub enum Unit {
     CodexHooks,
     PiPrefix,
     PiDcg,
+    HcConfig,
     Skills,
     Agentsview,
     HerdrAppKeys,
@@ -104,7 +105,7 @@ pub enum Unit {
 }
 
 impl Unit {
-    pub const ALL: [Unit; 27] = [
+    pub const ALL: [Unit; 28] = [
         Unit::DcgConfig,
         Unit::DcgPacks,
         Unit::ClaudeMd,
@@ -117,6 +118,7 @@ impl Unit {
         Unit::CodexHooks,
         Unit::PiPrefix,
         Unit::PiDcg,
+        Unit::HcConfig,
         Unit::Skills,
         Unit::Agentsview,
         Unit::HerdrAppKeys,
@@ -152,6 +154,7 @@ impl Unit {
             Unit::CodexHooks => "codex.hooks",
             Unit::PiPrefix => "pi.prefix",
             Unit::PiDcg => "pi.dcg",
+            Unit::HcConfig => "hc.config",
             Unit::Skills => "skills",
             Unit::Agentsview => "agentsview",
             Unit::HerdrAppKeys => "herdr-app.keys",
@@ -185,6 +188,7 @@ impl Unit {
             Unit::CodexHooks => "~/.codex/hooks.json",
             Unit::PiPrefix => "~/.pi/agent/settings.json",
             Unit::PiDcg => "~/.pi/agent/extensions/dcg-guard.ts",
+            Unit::HcConfig => "~/.config/herdr-core/config.toml",
             Unit::Skills => "~/.agents/skills/, ~/.claude/skills/",
             Unit::Agentsview => "*/skills/agentsview-finding-history/LOCAL-SETUP.md",
             Unit::HerdrAppKeys => "~/.config/herdr-app/keys.json",
@@ -220,7 +224,7 @@ impl Unit {
             Unit::DcgPacks | Unit::ClaudeStyles | Unit::HerdrAppThemes => "whole file each",
             Unit::ClaudeSettings | Unit::HerdrAppSettings => "seeded keys",
             Unit::ClaudeHooks => "plugin + legacy hook migration",
-            Unit::ClaudeDcg | Unit::CodexHooks | Unit::PiPrefix => "key-merge",
+            Unit::ClaudeDcg | Unit::CodexHooks | Unit::PiPrefix | Unit::HcConfig => "key-merge",
             Unit::Browser => "pinned runtime",
             Unit::Skills => "library",
         }
@@ -654,6 +658,15 @@ pub fn plan(ctx: &Ctx, unit: Unit) -> Result<Plan, String> {
                 }),
                 None => Ok(Plan::skip("no ~/.pi/agent/settings.json")),
             }
+        }
+        Unit::HcConfig => {
+            // herdr-core paths.rs: $XDG_CONFIG_HOME/herdr-core/config.toml.
+            let path = env.config.join("herdr-core/config.toml");
+            let live = fs::read_to_string(&path).unwrap_or_default();
+            Ok(Plan {
+                files: vec![whole(path, merge::hc_draft_wait(&live)?)?],
+                ..Plan::default()
+            })
         }
         Unit::Skills => {
             let list = env.config.join("vega/skills-global");

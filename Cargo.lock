@@ -242,6 +242,7 @@ name = "bd-shim"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "regex",
  "tempfile",
  "vega-bd-sync",
  "vega-herdr",

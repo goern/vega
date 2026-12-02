@@ -6,12 +6,12 @@ non-interactive shells that carry an agent marker (`CLAUDECODE`, `CODEX_THREAD_I
 humans, scripts and CI always see the original tools.
 
 A shim keeps the original stdout, stdin and exit code (it `exec`s the real binary) and only adds `stderr` hints;
-denials are documented exceptions. Principles: [agent-tooling-principles.md](../docs/design/agent-tooling-principles.md)
+denials and terminal-only links are documented exceptions. Principles: [agent-tooling-principles.md](../docs/design/agent-tooling-principles.md)
 (P2, P3).
 
 | Shim | Purpose |
 | --- | --- |
-| [`bd`](bd/) | Per-worktree claim identity (`BEADS_ACTOR`) |
+| [`bd`](bd/) | Per-worktree claim identity (`BEADS_ACTOR`), clickable bead IDs on TTY |
 | [`git`](git/) | Gates `git push` in repos with `.vega/gate.toml` (LLM review, `vega gate`); everything else is a plain exec |
 | [`gh`](gh/) | Denies the CI watch loops, hints at `vega ci watch`, counts calls |
 | [`herdr`](herdr/) | Plain passthrough, the hook point for later additions |

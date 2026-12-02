@@ -258,7 +258,10 @@ to observe a new v2 peer. This does not bypass a host's own startup approval,
 journal, role, rollback or pending-rekey checks.
 
 Without a valid completion marker, startup requires fresh owners in the audited
-inventory and permits only planned legacy payloads during migration. Preview
+inventory and permits only planned legacy payloads during migration. Exception:
+a late host whose own plan has an empty registry projection (the runbook below)
+also accepts fresh schema-2 beats from unplanned owners such as io-win; it has
+no claims to collide with them. Non-2 beats and unplanned legacy keys still block. Preview
 and audit retain their existing plan validation; they gain no enrollment bypass.
 Verify uses the local completion phase but still requires fresh v2 beats from
 all planned owners and exact projections for the selected hosts.

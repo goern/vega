@@ -7,7 +7,8 @@
 //! `git config user.name`, the same in every worktree on every machine, so
 //! the lock matched itself. The shim sets `BEADS_ACTOR=<host>/<worktree dir>`
 //! from the directory bd runs in (not the one a shell started in), then
-//! execs the real bd: stdout, stdin and the exit code are bd's own (P2).
+//! execs the real bd. Human-readable issue output on a terminal gets OSC 8
+//! links around IDs. JSON and redirected output still go straight to bd (P2).
 //!
 //! Deviations from P2 (docs/design/beads-sync.md): recursive invocation or
 //! inability to identify this executable exits 126 before helpers or bd run.
@@ -36,6 +37,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use vega_bd_sync::{store, Project, State};
+
+mod links;
 
 const PROBE_LIMIT: Duration = Duration::from_secs(2);
 
@@ -109,6 +112,11 @@ fn main() -> ExitCode {
     }
     for line in hints(&cwd, group) {
         eprintln!("{line}");
+    }
+    if links::enabled(&args) {
+        if let Some(code) = links::run(&me) {
+            return code;
+        }
     }
     vega_shim::exec_real("bd", Some("BD_REAL"))
 }

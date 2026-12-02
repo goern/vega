@@ -222,7 +222,8 @@ prints nothing (fail open).
 Headed panes (vega-lhc.61): a `modes` record (`{"name", "mode"}`, same agent-name check as `parents`) marks a child
 headless (an automated sentinel) or headed (the owner works in it). The hook denies only headless children with a
 parent; no record, another agent's record or an unknown mode count as headless (the old behaviour). `vega mux spawn`
-and `vega uac adopt` write headed unless `--headless`. Spawn records the choice before startup, even without a
+writes headless unless `--headed` (alias `--interactive`, 2026-11-29: sentinels asked the Slayer in every pane);
+`vega uac adopt` writes headed unless `--headless`. The mode does not change remote placement or core keep. Spawn records the choice before startup, even without a
 parent or when a dialog stops startup; `spawn --resume` preserves it. Missing records keep older children headless.
 `vega mux mode <pane> [headed|headless]` flips or prints it; `vega mux show` and `vega uac` show it.
 Headed asking, silent and input attentions are for the user and do not wake the parent;

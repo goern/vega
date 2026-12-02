@@ -33,6 +33,7 @@ class GeneratorTest(unittest.TestCase):
             self.assertNotIn("spaces", json.dumps(result))
             self.assertNotIn("workspace-", json.dumps(result))
             self.assertEqual(result["custom"], main["custom"])
+            self.assertEqual(result["link_handlers"], ["vega-sidebar"])
             self.assertEqual(result["vega_source"]["installed_hash"], "recorded-hash")
             # A changed upstream anchor refuses and keeps the previously reviewed output.
             output = home / "vega.json"
@@ -55,13 +56,18 @@ class GeneratorTest(unittest.TestCase):
                 {"id": "spaces", "content": {"mod": "spaces"}},
                 {"id": "sidebar-footer"},
                 {"id": "tabs", "content": {"mod": "tabs"}},
-                {"id": "panel-body", "type": "stack", "children": []},
+                {"id": "work-body", "type": "row", "children": [
+                    {"id": "panel", "type": "column", "children": [{"id": "panel-body", "type": "stack", "children": []}]}]},
                 {"content": {"tab": "active", "pane": {"header": {"content": {"mod": "pane"}}}}}]}
             (home / "layouts/main.json").write_text(json.dumps(main))
             (home / "installed.json").write_text('{"layout:main":{"json":"hash"}}')
             result = json.loads(generator.generate(home, "0.1.15"))
             self.assertEqual(result["children"][2]["content"]["mod"], "vega-tabs")
-            self.assertEqual(result["children"][3]["children"][0]["content"]["mod"], "vega-services")
+            dock = result["children"][3]["children"][1]
+            self.assertEqual(dock["id"], "services-dock", "services sits beside the panel, always open")
+            self.assertEqual(dock["children"][0]["content"]["mod"], "vega-services")
+            self.assertEqual(result["children"][3]["children"][0]["children"][0]["children"], [], "not in the panel stack")
+            self.assertEqual(result["link_handlers"], ["vega-services", "vega-sidebar"])
             self.assertEqual(result["children"][4]["content"]["pane"]["header"]["content"]["mod"], "vega-pane")
 
 

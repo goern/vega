@@ -1,7 +1,10 @@
 """Shared service registry/scan backend and private panel SSH helper; Unix only."""
 import argparse
 import contextlib
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows: no services scan or forwards there
+    fcntl = None
 import http.client
 import json
 import os
@@ -17,7 +20,7 @@ import tempfile
 from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 
-PRIVATE = {"proteus", "ganymede", "io", "io-wsl", "titan"}
+PRIVATE = {"proteus", "ganymede", "io", "io-wsl", "rhea", "titan"}  # keep in sync with model.js PRIVATE_HOSTS
 
 
 def command(args, **kwargs):
@@ -46,7 +49,35 @@ def protocol(listener):
     return "tcp"
 
 
+# macOS: lsof stats every mount and blocks uninterruptibly on a hung SMB/NFS
+# share (seen with titan's shares), so listeners come from netstat -anv and
+# working directories from libproc; neither touches file systems.
+NETSTAT_LISTEN = re.compile(r"^tcp(?:4|6|46)\s+\d+\s+\d+\s+(\S+)\s+\S+\s+LISTEN\s+(?:\d+\s+){4}(.*?):(\d+)\s")
+
+
+def netstat_listeners(text):
+    rows = []
+    for line in text.splitlines():
+        m = NETSTAT_LISTEN.match(line)
+        if m:
+            host, port = m.group(1).rsplit(".", 1)
+            rows.append(dict(pid=int(m.group(3)), name=m.group(2).strip(), host=host, port=int(port)))
+    return rows
+
+
+def darwin_cwd(pid):
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    # PROC_PIDVNODEPATHINFO: cdir vnode_info (152 bytes) then its 1024-byte path.
+    buf = ctypes.create_string_buffer(2352)
+    if lib.proc_pidinfo(pid, 9, 0, buf, 2352) != 2352:
+        return ""
+    return buf.raw[152:1176].split(b"\0", 1)[0].decode("utf-8", errors="replace")
+
+
 def scan(enrich=True):
+    if sys.platform == "win32":
+        return dict(listeners=[], parents={}, cwds={}, processes={}, home=str(Path.home()), unsupported="windows")
     parents, processes = {}, {}
     for line in command(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm=", "-o", "args="]).stdout.splitlines():
         pid, parent, *process = line.split(maxsplit=2)
@@ -63,6 +94,11 @@ def scan(enrich=True):
             for name, pid in re.findall(r'\("([^"]+)",pid=(\d+)', line):
                 host, port = address.rsplit(":", 1)
                 listeners.append(dict(pid=int(pid), name=name, host=host.strip("[]"), port=int(port)))
+    elif sys.platform == "darwin":
+        result = command(["netstat", "-anv", "-p", "tcp"])
+        listeners = netstat_listeners(result.stdout)
+        for row in listeners:
+            row["name"] = row["name"] or os.path.basename((processes.get(str(row["pid"])) or "?").split()[0])
     else:
         result = command(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
         pid, name = None, ""
@@ -81,7 +117,9 @@ def scan(enrich=True):
         try:
             cwds[str(pid)] = os.readlink(f"/proc/{pid}/cwd")
         except OSError:
-            if shutil.which("lsof"):
+            if sys.platform == "darwin":
+                cwds[str(pid)] = darwin_cwd(pid)
+            elif shutil.which("lsof"):
                 r = command(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"])
                 cwds[str(pid)] = next((s[1:] for s in r.stdout.splitlines() if s.startswith("n")), "")
     if enrich:
@@ -89,7 +127,13 @@ def scan(enrich=True):
         with ThreadPoolExecutor(max_workers=8) as pool:
             for listener, scheme in zip(listeners, pool.map(protocol, listeners)):
                 listener["scheme"] = scheme
-                listener["agent"] = agent_runtime(processes.get(str(listener["pid"]), listener["name"]))
+                process = processes.get(str(listener["pid"]), listener["name"])
+                listener["agent"] = agent_runtime(process)
+                info = classify(process, listener["port"])
+                if scheme != "tcp":
+                    info.pop("scheme", None)
+                    info.setdefault("kind", scheme.upper())
+                listener.update(info)
                 entry = entries.get(listener["port"])
                 if entry and entry["pid"] == listener["pid"]:
                     listener.update({k: entry[k] for k in ("title", "description", "url", "project", "cwd") if k in entry})
@@ -100,6 +144,65 @@ def scan(enrich=True):
                 listeners.append({**entry, "registered": True, "gone": True,
                                   "host": "127.0.0.1", "name": entry["title"], "scheme": "tcp"})
     return dict(listeners=listeners, parents=parents, cwds=cwds, processes=processes, home=str(Path.home()))
+
+
+def classify(process, port):
+    """What a listener is for, from its command line: kind (a short tag), a
+    detail line, a URL scheme a desktop app handles, and on macOS the .app
+    bundle that owns the process. Only argv shapes, never a connection."""
+    try:
+        words = shlex.split(process)
+    except ValueError:
+        words = process.split()
+    # ps gives comm (truncated to 16 bytes on macOS) and then argv: skip comm
+    # when argv repeats it, so argv[0] names the executable.
+    if len(words) > 1 and words[1].startswith(words[0]):
+        words = words[1:]
+    exe = Path(words[0]).name.lower() if words else ""
+    info = {}
+    end = process.find(".app/Contents/")
+    if end > 0 and sys.platform == "darwin":
+        # ps gives a truncated comm, then argv: the bundle path starts at a "/"
+        # after a space; paths may contain spaces, so the first existing one wins.
+        starts = [m.start() + 1 for m in re.finditer(r"(?:^| )(?=/)", process[:end]) if m.start() or process[0] == "/"]
+        starts = sorted({0 if process.startswith("/") else -1, *starts} - {-1}, reverse=True)
+        for start in reversed(starts):
+            path = process[start:end + 4].lstrip()
+            if os.path.isdir(path):
+                info["app"] = path
+                break
+    flags = dict(w[2:].split("=", 1) for w in words if w.startswith("--") and "=" in w)
+    if flags.get("remote-debugging-port") == str(port):
+        profile = Path(flags.get("user-data-dir", "")).name
+        proxy = flags.get("proxy-server")
+        detail = "Chrome DevTools Protocol" + (f" · profile {profile}" if profile else "") + (f" · proxy {proxy}" if proxy else "")
+        return {**info, "kind": "CDP", "detail": detail}
+    if exe == "ssh":
+        target = next((w for w in reversed(words[1:]) if not w.startswith("-")), "")
+        for i, w in enumerate(words):
+            for flag in ("-D", "-L"):
+                spec = words[i + 1] if w == flag and i + 1 < len(words) else w[2:] if w.startswith(flag) and len(w) > 2 else None
+                if not spec:
+                    continue
+                parts = spec.split(":")
+                if flag == "-D" and parts[-1] == str(port):
+                    return {**info, "kind": "SOCKS", "detail": f"SOCKS proxy (ssh -D) via {target}", "scheme": "socks5"}
+                if flag == "-L" and len(parts) >= 3 and parts[-3] == str(port):
+                    return {**info, "kind": "Forward", "detail": f"ssh forward → {parts[-2]}:{parts[-1]} on {target}"}
+    if exe == "dolt" and "sql-server" in words:
+        config = flags.get("config") or next((words[i + 1] for i, w in enumerate(words[:-1]) if w == "--config"), "")
+        beads = re.search(r"([^/]+)/(?:\.bare/)?\.beads/", config)
+        return {**info, "kind": "SQL", "detail": "Dolt SQL server" + (f" · beads {beads.group(1)}" if beads else ""), "scheme": "mysql"}
+    servers = {"mysqld": ("SQL", "MySQL", "mysql"), "mariadbd": ("SQL", "MariaDB", "mysql"),
+               "postgres": ("SQL", "PostgreSQL", "postgres"), "redis-server": ("Redis", "Redis", "redis")}
+    if exe in servers:
+        kind, name, scheme = servers[exe]
+        return {**info, "kind": kind, "detail": f"{name} server", "scheme": scheme}
+    if re.match(r"^(node|bun|deno|python[0-9.]*|ruby)$", exe):
+        script = next((Path(w).name for w in words[1:] if not w.startswith("-")), "")
+        if script:
+            return {**info, "detail": f"{exe} {script}"}
+    return info
 
 
 def agent_runtime(process):
@@ -305,8 +408,10 @@ def cli(args):
 
 
 def private_host(target):
-    # Fail closed for aliases, IPs and domains not explicitly in our estate.
-    return target.rsplit("@", 1)[-1] in PRIVATE
+    # Fail closed for aliases, IPs and domains not explicitly in our estate;
+    # the tailnet name host.<tailnet>.ts.net counts as host.
+    host = re.sub(r"\.[a-z0-9-]+\.ts\.net$", "", target.rsplit("@", 1)[-1], flags=re.I)
+    return host in PRIVATE
 
 
 def owner_dir(owner):
