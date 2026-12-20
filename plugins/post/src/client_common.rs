@@ -259,7 +259,7 @@ fn stream_config(host: &str) -> stream::Config {
         // An archive: acks mark mail read, they do not delete it.
         retention: stream::RetentionPolicy::Limits,
         max_age: ARCHIVE_MAX_AGE,
-        max_bytes: ARCHIVE_MAX_BYTES,
+        max_bytes: max_bytes_or_test_override("VEGA_TEST_INBOX_MAX_BYTES", ARCHIVE_MAX_BYTES),
         discard: stream::DiscardPolicy::Old,
         storage: stream::StorageType::File,
         ..Default::default()
@@ -1454,6 +1454,23 @@ struct LogRow {
 const ARCHIVE_MAX_AGE: Duration = Duration::ZERO;
 
 const ARCHIVE_MAX_BYTES: i64 = 10 << 30; // 10 GiB
+
+/// A stream's byte cap: `default`, or in debug builds (tests) the positive
+/// integer in env `var`, so a scratch broker can run where a 10 GiB JetStream
+/// reservation does not fit. Release builds ignore the variable; a stream that
+/// differs from its expected config still fails closed and is never rewritten.
+fn max_bytes_or_test_override(var: &str, default: i64) -> i64 {
+    #[cfg(debug_assertions)]
+    if let Some(v) = std::env::var(var)
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v > 0)
+    {
+        return v;
+    }
+    let _ = var;
+    default
+}
 
 /// `log` truncates message text to this many characters.
 const LOG_TEXT: usize = 80;

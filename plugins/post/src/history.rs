@@ -17,7 +17,8 @@ pub fn config() -> async_nats::jetstream::stream::Config {
     async_nats::jetstream::stream::Config {
         name: STREAM.into(),
         subjects: vec!["vega.history.>".into()],
-        max_bytes: 10 << 30,
+        // Debug builds honour VEGA_TEST_HISTORY_MAX_BYTES (see the helper).
+        max_bytes: crate::max_bytes_or_test_override("VEGA_TEST_HISTORY_MAX_BYTES", 10 << 30),
         max_age: Duration::ZERO,
         retention: async_nats::jetstream::stream::RetentionPolicy::Limits,
         // Retain existing history at capacity; report/retry new publications.

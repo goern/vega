@@ -235,7 +235,7 @@ fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
         js.create_stream(async_nats::jetstream::stream::Config {
             name: "VEGA_HISTORY".into(),
             subjects: vec!["vega.history.>".into()],
-            max_bytes: 10 << 30,
+            max_bytes: 1 << 30,
             discard: async_nats::jetstream::stream::DiscardPolicy::New,
             ..Default::default()
         })
@@ -265,6 +265,9 @@ fn live_delivery_subscription_passes_without_mail_or_terminal_input() {
             .arg("relay")
             .env("VEGA_NATS_URL", &url)
             .env("VEGA_BOOT_EPOCH", "test-boot")
+            // Match the 1 GiB stream above: a 10 GiB reservation needs that much free /tmp.
+            .env("VEGA_TEST_HISTORY_MAX_BYTES", (1_i64 << 30).to_string())
+            .env("VEGA_TEST_INBOX_MAX_BYTES", (1_i64 << 30).to_string())
             .stdout(File::create(&log_path).unwrap())
             .stderr(Stdio::null())
             .spawn()
