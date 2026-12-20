@@ -110,6 +110,11 @@ fn main() -> ExitCode {
             Guard::Pass => {}
         }
     }
+    // A vega-provisioned clone has its own local server; an estate-wide
+    // BEADS_DOLT_SERVER_* export would send bd to a remote that lacks the database.
+    if provisioned(&cwd, group.as_ref()) {
+        scrub_remote_server_env();
+    }
     for line in hints(&cwd, group) {
         eprintln!("{line}");
     }
@@ -143,6 +148,25 @@ fn hints(cwd: &Path, group: Option<Project>) -> Vec<String> {
         &top,
         vega_bd_sync::unix_now(),
     )
+}
+
+/// `cwd` is inside a clone registered with `vega bd init` (or its coordination group).
+fn provisioned(cwd: &Path, group: Option<&Project>) -> bool {
+    if group.is_some() {
+        return true;
+    }
+    let Ok(resolved) = vega_herdr::project::resolve(cwd, &vega_herdr::state::post_host()) else {
+        return false;
+    };
+    store::project(&resolved.id.to_string(), &resolved.location.common_dir).is_some()
+}
+
+/// Drop the variables that point bd at a remote Dolt server (`REMOTE_SERVER_ENV`).
+fn scrub_remote_server_env() {
+    for name in vega_bd_sync::bd::REMOTE_SERVER_ENV {
+        // Edition 2021: set/remove_var are safe; nothing else runs threads here.
+        env::remove_var(name);
+    }
 }
 
 fn sync_hints(
@@ -363,6 +387,20 @@ fn probe(mut cmd: Command, limit: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrub_drops_only_the_remote_server_variables() {
+        // Edition 2021: env access is safe; this test runs in its own process under nextest.
+        for name in vega_bd_sync::bd::REMOTE_SERVER_ENV {
+            env::set_var(name, "x");
+        }
+        env::set_var("BEADS_DOLT_AUTO_START", "0");
+        scrub_remote_server_env();
+        for name in vega_bd_sync::bd::REMOTE_SERVER_ENV {
+            assert!(env::var_os(name).is_none(), "{name}");
+        }
+        assert_eq!(env::var("BEADS_DOLT_AUTO_START").as_deref(), Ok("0"));
+    }
 
     #[test]
     fn probes_are_bounded_and_kill_descendants() {

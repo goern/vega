@@ -154,6 +154,16 @@ fn default_timeout(command: &mut Command, name: &str, limit: Duration) {
 /// A bd command for project `p`, with vegad's actor. It runs in the checkout
 /// `vega bd init` ran in; once that worktree is removed, in the dir that
 /// holds `.beads` (bd puts it next to the git common dir).
+/// bd's variables that send it to a remote Dolt server, for example an
+/// estate-wide `~/.zshenv` export. A provisioned clone talks to its own local
+/// server and replicates through vegad, so these must not reach its bd: the
+/// remote has no such database (`vega bd status`: "Access denied for user").
+pub const REMOTE_SERVER_ENV: [&str; 3] = [
+    "BEADS_DOLT_SERVER_HOST",
+    "BEADS_DOLT_SERVER_PORT",
+    "BEADS_DOLT_SERVER_USER",
+];
+
 pub fn bd(p: &Project, actor: &str) -> Command {
     let dir = if p.dir.is_dir() {
         p.dir.as_path()
@@ -162,6 +172,9 @@ pub fn bd(p: &Project, actor: &str) -> Command {
     };
     let mut c = Command::new(&p.bd);
     c.current_dir(dir).env("BEADS_ACTOR", actor);
+    for name in REMOTE_SERVER_ENV {
+        c.env_remove(name);
+    }
     if std::env::var_os("BEADS_FSCK_TIMEOUT").is_none() {
         c.env("BEADS_FSCK_TIMEOUT", FSCK_TIMEOUT);
     }
@@ -737,6 +750,27 @@ mod tests {
             ok: false,
             out: clean(out),
             timed_out: false,
+        }
+    }
+
+    #[test]
+    fn bd_never_inherits_the_remote_server_env() {
+        let p = Project {
+            key: "github.com/team/x".into(),
+            common: "/x/.git".into(),
+            dir: "/x".into(),
+            database: "X".into(),
+            remote: "http://r/X".into(),
+            bd: "/bin/bd".into(),
+            data: "/x/.beads/dolt".into(),
+            since: 1,
+            resumed: 0,
+        };
+        let c = bd(&p, "host");
+        let envs: std::collections::HashMap<_, _> = c.get_envs().collect();
+        for name in REMOTE_SERVER_ENV {
+            // `None` is an explicit removal from the inherited environment.
+            assert_eq!(envs.get(std::ffi::OsStr::new(name)), Some(&None), "{name}");
         }
     }
 

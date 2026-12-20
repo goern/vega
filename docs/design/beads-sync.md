@@ -28,6 +28,15 @@ Per clone (all worktrees of a clone share it): `bd init --prefix <p> --database 
 next to the git common dir (the main worktree of a `.git` clone, `.bare/.beads` in a bare layout);
 worktrees find it through git. Stealth: nothing enters the repo's git history.
 
+### Estate-wide shared-server variables
+
+A machine may export `BEADS_DOLT_SERVER_HOST`, `_PORT` and `_USER` for every shell (for other
+projects that use bd's shared-server mode). They override the per-clone local server, so bd would
+look for the database on that remote (`Access denied`, or `database not found`). For a clone
+registered with `vega bd init`, vegad's bd runner (`bd::bd`) and the bd shim remove exactly those
+three (`bd::REMOTE_SERVER_ENV`) before running bd. Other projects, and bd outside any project,
+keep them. `BEADS_DOLT_AUTO_START` and `BEADS_DOLT_SHARED_SERVER` stay: they only switch things off.
+
 ### Why not shared-server mode
 
 Every `bd` call talking to one central sql-server is true multi-writer without merges, but
